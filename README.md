@@ -1,4 +1,4 @@
-# SE-02 Brain
+CARDPUTER ADV SEQUENCER
 
 A generative MIDI sequencer and patch generator for the **M5Stack Cardputer** (ESP32-S3), built to drive a **Roland SE-02**. It also has a built-in **Volca Kick** pattern engine, which shares the same MIDI output.
 
