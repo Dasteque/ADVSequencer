@@ -1,7 +1,5 @@
 CARDPUTER ADV SEQUENCER
 
-[![Demo](https://img.youtube.com/vi/qD8-i7_Hqns/hqdefault.jpg)](https://youtu.be/qD8-i7_Hqns)
-
 A generative MIDI sequencer and patch generator for the **M5Stack Cardputer** (ESP32-S3), built to drive a **Roland SE-02**. It also has a built-in **Volca Kick** pattern engine, which shares the same MIDI output.
 
 Pocket-sized, no computer needed: plug the Cardputer into the synth's MIDI IN, press Space and it plays. It can also dream up a new SE-02 sound from scratch and learn what you like.
@@ -9,6 +7,8 @@ Pocket-sized, no computer needed: plug the Cardputer into the synth's MIDI IN, p
 > Status: v16.x, used and tested on real hardware (Cardputer + SE-02). There is no automated CI, so if a build fails on your toolchain, please open an issue.
 
 ## What it does
+
+[![Demo](https://img.youtube.com/vi/qD8-i7_Hqns/hqdefault.jpg)](https://youtu.be/qD8-i7_Hqns)
 
 Five engines, switched with keys `1`–`5`:
 
