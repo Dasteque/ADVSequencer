@@ -4,7 +4,7 @@ A generative MIDI sequencer and patch generator for the **M5Stack Cardputer** (E
 
 Pocket-sized, no computer needed: plug the Cardputer into the synth's MIDI IN, press Space and it plays. It can also dream up a new SE-02 sound from scratch and learn what you like.
 
-> Status: v16.x, used and tested on real hardware (Cardputer + SE-02). There is no automated CI, so if a build fails on your toolchain, please open an issue.
+> Status: v16.x, used and tested on real hardware (Cardputer + SE-02 and FM1). There is no automated CI, so if a build fails on your toolchain, please open an issue.
 
 ## What it does
 
