@@ -1,9 +1,10 @@
 CARDPUTER ADV SEQUENCER
 
-<img width="970" height="830" alt="3d769c25-2e92-47e0-b52e-c8481f13f149" src="https://github.com/user-attachments/assets/d10ea7cd-1d2b-44a6-8bc8-f478e3849f0c" />
 A generative MIDI sequencer for the **M5Stack Cardputer** (ESP32-S3), built around a **Roland SE-02**. It also drives an IK UNO Synth Pro, a Roland TB-3 and an M-VAVE FM-1 running SHRUB: chords and pads for SHRUB's synth voice and a full drum-pattern engine for its drum machine.
 
 Pocket-sized, no computer needed: plug the Cardputer into the synth's MIDI IN, press Space and it plays.
+
+<img width="970" height="830" alt="3d769c25-2e92-47e0-b52e-c8481f13f149" src="https://github.com/user-attachments/assets/d10ea7cd-1d2b-44a6-8bc8-f478e3849f0c" />
 
 > Status: v18. Engines 1–4 and the drums have been used on real hardware for a long time; engines 5–9 are new in v18 and verified in simulation. There is no automated CI, so if a build fails on your toolchain, please open an issue.
 
