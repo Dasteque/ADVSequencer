@@ -8,10 +8,11 @@ Pocket-sized, no computer needed: plug the Cardputer into the synth's MIDI IN, p
 
 > Status: v23.3. Engines 1–4, the drums and the USB connection to SHRUB are tested on real hardware; engines 5–9 are new in v18, and the groovebox is new in v20 and verified in simulation. There is no automated CI, so if a build fails on your toolchain, please open an issue.
 
-## Demo
+## Video
 
+[![video review](https://img.youtube.com/vi/Z-uTCIp3reU/maxresdefault.jpg)](https://youtu.be/Z-uTCIp3reU)
 
-https://youtu.be/Z-uTCIp3reU
+▶️ Watch on YouTube: https://youtu.be/Z-uTCIp3reU
 
 ## What it does
 
