@@ -164,6 +164,20 @@ static void scanCollect(){
     if(bleLink) snprintf(status, sizeof status, "CONNECTED, %d FOUND", n);
     else snprintf(status, sizeof status, n ? "%d FOUND" : "NOTHING FOUND", n);
 }
+// BLE-MIDI packet in: header, then [timestamp][status][data..] ...; only the realtime
+// bytes (F8 clock, FA Start, FB Continue, FC Stop) are kept, for REC (R)
+static void onNotify(NimBLERemoteCharacteristic*, uint8_t* d, size_t n, bool){
+    size_t i = 1;
+    while(i < n){
+        uint8_t ts = d[i++];
+        if(!(ts & 0x80)){ while(i < n && !(d[i] & 0x80)) i++; continue; }   // running-status data
+        if(i >= n) break;
+        uint8_t st = d[i++];
+        if(st >= 0xF8){ xinPush(st); continue; }
+        while(i < n && !(d[i] & 0x80)) i++;                                    // the message's data
+    }
+}
+
 static bool doConnect(const char* addr, uint8_t type, const char* name){
     connecting = true; snprintf(status, sizeof status, "CONNECTING...");
     if(client && client->isConnected()) client->disconnect();
@@ -179,7 +193,7 @@ static bool doConnect(const char* addr, uint8_t type, const char* name){
         connecting = false; snprintf(status, sizeof status, ok ? "NOT A MIDI DEVICE" : "CONNECT FAILED");
         return false;
     }
-    if(c->canNotify()) c->subscribe(true, nullptr);    // some devices only talk once subscribed
+    if(c->canNotify()) c->subscribe(true, onNotify);   // its clock / Start / Stop for REC (R)
     chr = c; clear();
     snprintf(linkName, sizeof linkName, "%s", name);
     snprintf(savedAddr, sizeof savedAddr, "%s", addr); savedType = type; snprintf(savedName, sizeof savedName, "%s", name);

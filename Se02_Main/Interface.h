@@ -62,6 +62,8 @@ static void uiFlash(const char* msg, uint16_t color=C_WHT){
 
 // REC state for the info line: "REC 2/4" during a take, "REC ARM" while waiting for the 4-bar line
 static bool recLabel(char* b, size_t n){
+    if(xRec == XR_WAIT){ snprintf(b, n, "REC WAIT"); return true; }
+    if(xRec == XR_RUN && xIdx < xCountTicks()){ snprintf(b, n, "COUNT %d/4", (xIdx < 0 ? 0 : xIdx) / 24 + 1); return true; }
     if(recActive){ int done=recBars*16-recLeft; int bar=done/16+1; if(bar>recBars) bar=recBars;
                    snprintf(b, n, "REC %d/%d", bar, recBars); return true; }
     if(recArm){ snprintf(b, n, "REC ARM %d", recArm); return true; }
@@ -78,7 +80,8 @@ static const char* busTag(bool onUsb){
 }
 static void synthLabel(char* out, size_t n, int prof){
     bool usb = (PROFILES[prof].flags & PF_USB) != 0;
-    snprintf(out, n, "%s CH%d%s", PROFILES[prof].name, PROFILES[prof].ch, busTag(usb));
+    int ch = (prof == activeProfile) ? synChNum() : PROFILES[prof].ch;
+    snprintf(out, n, "%s CH%d%s", PROFILES[prof].name, ch, busTag(usb));
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -260,7 +263,7 @@ static void renderDrums(){
     static const char* const KIT_NAMES[drm::KIT_N] = {"909","808","CLICK","INDUS","DUB","BREAK"};
     static const char* const LANE_TAG[drm::L_N] = {"BD","SD","CP","CH","OH","TM","RS","CB"};
     const drm::Genre &g = drm::GENRES[drm::genre];
-    char syn[24]; snprintf(syn, sizeof(syn), "SHRUB CH%d%s", drm::CH, busTag(true));
+    char syn[24]; snprintf(syn, sizeof(syn), "%s CH%d%s", jiantMode ? "JIANT" : "SHRUB", drm::ch(), busTag(true));
     ui::header("DRM", syn, currentBpm, isPlaying, isMuteAll, !isMuteCC);
 
     int cur  = (isPlaying && uiStepIdx >= 0) ? (grooveMode ? grv::uiStep : uiStepIdx) : -1;
@@ -318,7 +321,19 @@ static void renderDrums(){
 static void grooveStrip(){
     sprite.fillRect(28, 0, 124, 12, ui::BG);
     ui::text(31, 2, drm::GENRES[drm::genre].name);
-    for(int w = 0; w < grv::W_N; w++){
+    if(jiantMode){                                       // JIANT: the six tracks T1..T6
+        for(int t = 1; t <= 6; t++){
+            int w = grv::TRACK_WIN[t], x = 72 + (t - 1) * 13, bw = 12;
+            bool on = (grv::g.win == w);
+            if(on) sprite.fillRect(x, 0, bw, 11, ui::FG); else sprite.drawRect(x, 0, bw, 11, ui::FG);
+            uint16_t c = on ? ui::BG : ui::FG;
+            char d[2] = {(char)('0' + t), 0};
+            ui::text(x + bw/2, 6, d, 1, c, MC_DATUM);
+            if(grv::mute[w]) sprite.drawLine(x + 1, 9, x + bw - 2, 1, c);
+        }
+        return;
+    }
+    for(int w = 0; w < 3; w++){
         int x = 70 + w * 26, y = 0, bw = 23;
         bool on = (grv::g.win == w);
         if(on) sprite.fillRect(x, y, bw, 11, ui::FG); else sprite.drawRect(x, y, bw, 11, ui::FG);
@@ -372,41 +387,524 @@ static void renderGrvBass(){
 }
 
 // ─────────────────────────────────────────────────────────────────
-// BLUETOOTH MENU (BtnGO)
+// JIANT TRACKS 4..6 (CHD / ARP / ACD): settings, the current bar, the progression
 // ─────────────────────────────────────────────────────────────────
 
-static void renderBle(int sel){
-    sprite.fillSprite(C_BLK);
-    ui::header("GO", ble::status, currentBpm, isPlaying, isMuteAll, !isMuteCC);
-    char r[6][34];
-    snprintf(r[0], sizeof r[0], "BLUETOOTH      %s", ble::enabled ? "ON" : "OFF");
-    snprintf(r[1], sizeof r[1], "%s", ble::scanning ? "SCANNING..." : "SCAN");
-    snprintf(r[2], sizeof r[2], "ROUTE          %s", bleRoute ? "BLE + USB/DIN" : "BLE ONLY");
-    if(bleLink) snprintf(r[3], sizeof r[3], "DISCONNECT     %.14s", ble::linkName);
-    else if(ble::savedAddr[0]) snprintf(r[3], sizeof r[3], "FORGET         %.14s", ble::savedName);
-    else snprintf(r[3], sizeof r[3], "DISCONNECT");
-    { static const char* const LM[LED_MODES] = {"OFF", "ON (SCREEN 100%)"}; snprintf(r[4], sizeof r[4], "LED            %s", LM[ledMode]); }
-    { char bar[8]; for(int i = 0; i < BRI_N; i++) bar[i] = i <= briLvl ? '#' : '.'; bar[BRI_N] = 0;
-      snprintf(r[5], sizeof r[5], "BRIGHTNESS  < %s > %d%%", bar, (BRI[briLvl] * 100 + 127) / 255); }
-    int rows = 6 + ble::devN, first = sel > 6 ? sel - 6 : 0;
-    for(int i = first, y = 15; i < rows && y < 104; i++, y += 14){
-        char line[40];
-        if(i < 6) snprintf(line, sizeof line, "%s", r[i]);
-        else {
-            const ble::Dev &d = ble::dev[i - 6];
-            bool cur = bleLink && !strcmp(d.addr, ble::savedAddr);
-            snprintf(line, sizeof line, "%c %-16.16s %4d %s", cur ? '*' : ' ', d.name, d.rssi, d.midi ? "MIDI" : "");
-        }
-        if(i == sel){ sprite.fillRect(0, y - 1, DISP_W, 13, ui::FG); ui::text(4, y + 2, line, 1, ui::BG); }
-        else ui::text(4, y + 2, line);
-        if(i == 3 || (i == 5 && rows > 6)) ui::hdots(0, y + 12, DISP_W);
+static void renderJnt(int t){
+    using namespace jnt;
+    char syn[24]; snprintf(syn, sizeof(syn), "JIANT T%d CH%d%s", TCH[t], TCH[t], busTag(true));
+    ui::header(TNAME[t], syn, currentBpm, isPlaying, isMuteAll, !isMuteCC);
+    int cur  = (isPlaying && uiStepIdx >= 0) ? grv::uiStep : -1;
+    int page = cur >= 0 ? cur / 16 : 0;
+    char oc[6]; snprintf(oc, sizeof(oc), j.oct[t] ? "%+d" : "0", (int)j.oct[t]);
+    if(t == T_CHD){
+        ui::value(0, 0, "RHYTHM", CR_NAMES[j.z[t] % CR_N]); ui::value(1, 0, "VOICING", CV_NAMES[j.x[t] % CV_N]);
+        ui::value(2, 0, "GATE", CG_NAMES[j.c[t] % CG_N]);
+    } else if(t == T_ARP){
+        ui::value(0, 0, "DIR", AD_NAMES[j.z[t] % AD_N]); ui::value(1, 0, "RATE", AR_NAMES[j.x[t] % AR_N]);
+        ui::value(2, 0, "RANGE", RG_NAMES[j.c[t] % 3]);
+    } else {
+        ui::value(0, 0, "DENSITY", DENS[j.z[t] % 3]); ui::value(1, 0, "SLIDE", LMH[j.x[t] % 3]);
+        ui::value(2, 0, "ACCENT", LMH[j.c[t] % 3]);
     }
-    char info[40];
-    if(!ble::available()) snprintf(info, sizeof info, "INSTALL NimBLE-Arduino FOR BT");
-    else if(bleLink) snprintf(info, sizeof info, "%.1f MS  PK %lu  LOST %lu", ble::linkIntervalUs / 1000.0f, (unsigned long)ble::sentPk, (unsigned long)(ble::lost + ble::failPk));
-    else snprintf(info, sizeof info, "^v MOVE  ENTER OK  GO CLOSE");
+    ui::value(3, 0, "OCT", oc);
+
+    // the bar: chords as blocks over their gate, arp and acid as notes at their pitch (2 octaves)
+    int top = ui::cellY(1) + 2, h = 34;
+    int ak = 0;
+    for(int i = 0; i < 16; i++){
+        int k = page * 16 + i, x = ui::stepX(i);
+        if(t == T_CHD){
+            if(cGate[k]){ int len = constrain((cGate[k] * ui::STEP_W + 5) / 6, ui::STEP_W - 2, ui::STEP_W * (16 - i) - 1); sprite.fillRect(x, top + 8, len, h - 16, ui::FG); sprite.drawRect(x, top + 8, len, h - 16, ui::BG); }
+        } else if(t == T_ARP){
+            if(aHit[k] & 1){
+                int lo = 67 + 12 * j.oct[t];
+                int n = arpNote(k, ak++), y = top + h - 3 - constrain((n - lo) * (h - 4) / 36, 0, h - 4);
+                sprite.fillRect(x, y, (aHit[k] & 2) ? ui::STEP_W / 2 - 1 : ui::STEP_W, 3, ui::FG);
+                if(aHit[k] & 2){ int n2 = arpNote(k, ak++), y2 = top + h - 3 - constrain((n2 - lo) * (h - 4) / 36, 0, h - 4); sprite.fillRect(x + ui::STEP_W / 2, y2, ui::STEP_W / 2, 3, ui::FG); }
+            }
+        } else if(dFl[k] & A_ON){
+            int lo = 43 + 12 * j.oct[t];
+            int n = acidNote(k), y = top + h - 3 - constrain((n - lo) * (h - 4) / 26, 0, h - 4);
+            sprite.fillRect(x, y, ui::STEP_W, 3, ui::FG);
+            if(dFl[k] & A_SLD) sprite.fillRect(x + ui::STEP_W - 2, y + 1, 4, 1, ui::FG);
+        }
+    }
+    for(int i = 0; i < 16; i++){
+        int k = page * 16 + i;
+        bool on = t == T_CHD ? cGate[k] != 0 : t == T_ARP ? (aHit[k] & 1) != 0 : (dFl[k] & A_ON) != 0;
+        bool acc = t == T_CHD ? cVel[k] >= 100 : t == T_ARP ? aVel[k] >= 100 : (dFl[k] & A_ACC) != 0;
+        ui::StepLook lk = !on ? ui::ST_EMPTY : (t == T_ACD && (dFl[k] & A_SLD)) || (t == T_ARP && (aHit[k] & 2)) ? ui::ST_TRIG_ALT : ui::ST_TRIG;
+        ui::step(i, lk, acc);
+    }
+    if(cur >= 0) ui::playhead(cur % 16);
+    char pr[28] = ""; {
+        int n = PROGS[grv::g.prog % PROG_N].n, len = 0;
+        for(int k = 0; k < n; k++){ char c2[6]; chordName(grv::g.prog, k * 4 / n, c2, sizeof c2); len += snprintf(pr + len, sizeof(pr) - len, "%s%s", k ? "-" : "", c2); }
+    }
+    char infoR[16]; ui::info(pr, recLabel(infoR, sizeof(infoR)) ? infoR : nullptr);
+    if(!recActive && !recArm) ui::pages(4, page);
+}
+
+// ─────────────────────────────────────────────────────────────────
+// SETTINGS (BtnGO): root list and pages
+// ─────────────────────────────────────────────────────────────────
+
+static void setRow(int i, int sel, int y, const char* line){
+    if(i == sel){ sprite.fillRect(0, y - 1, DISP_W, 13, ui::FG); ui::text(4, y + 2, line, 1, ui::BG); }
+    else ui::text(4, y + 2, line);
+}
+static void setFoot(const char* info){
     ui::hdots(0, 116, DISP_W);                         // (not ui::info: its rule would cross the list)
     ui::text(2, ui::INFO_Y - 1, info);
+}
+static void chName(char* o, size_t n, int v, int orig){
+    if(v == 0) snprintf(o, n, "ORIGINAL (CH%d)", orig); else snprintf(o, n, "CH %d", v);
+}
+// The battery's trend from the minute readings: %/h, or -999 while measuring
+static int batRate(int* mins){
+    *mins = batMinN - 1;
+    if(batMinN < 6) return -999;
+    int oldest = batMin[(batMinP + 16 - batMinN) % 16], newest = batMin[(batMinP + 15) % 16];
+    return (newest - oldest) * 60 / *mins;
+}
+
+static void renderSettings(){
+    sprite.fillSprite(C_BLK);
+    static const char* const TITLE[5] = {"SETTINGS", "BLUETOOTH", "MIDI", "ENERGY SAVING", "MIDI MAPPING"};
+    ui::header("SET", setPage == SP_BT ? ble::status : TITLE[setPage], currentBpm, isPlaying, isMuteAll, !isMuteCC);
+    char line[44];
+    if(setPage == SP_ROOT){
+        char v[4][20];
+        snprintf(v[0], sizeof v[0], "%s%s", ble::enabled ? "ON" : "OFF", bleLink ? " LINKED" : "");
+        { int ss = chReqSyn >= 0 ? chReqSyn : chSyn; if(grooveMode) snprintf(v[1], sizeof v[1], "FIXED CH"); else if(ss) snprintf(v[1], sizeof v[1], "SYN CH %d", ss); else snprintf(v[1], sizeof v[1], "ORIGINAL"); }
+        if(batPct >= 0) snprintf(v[2], sizeof v[2], "%d%% %d.%02dV", batPct, batMv / 1000, (batMv % 1000) / 10); else snprintf(v[2], sizeof v[2], "-");
+        snprintf(v[3], sizeof v[3], "SOON");
+        for(int i = 0; i < 4; i++){
+            snprintf(line, sizeof line, "%-15s%14s  >", TITLE[i + 1], v[i]);
+            setRow(i, setSel, 15 + i * 14, line);
+        }
+        setFoot("^v MOVE  ENTER OPEN  ESC/GO CLOSE");
+        present(); return;
+    }
+    if(setPage == SP_BT){
+        char r[4][34];
+        snprintf(r[0], sizeof r[0], "BLUETOOTH      %s", ble::enabled ? "ON" : "OFF");
+        snprintf(r[1], sizeof r[1], "%s", ble::scanning ? "SCANNING..." : "SCAN");
+        snprintf(r[2], sizeof r[2], "ROUTE          %s", bleRoute ? "BLE + USB/DIN" : "BLE ONLY");
+        if(bleLink) snprintf(r[3], sizeof r[3], "DISCONNECT     %.14s", ble::linkName);
+        else if(ble::savedAddr[0]) snprintf(r[3], sizeof r[3], "FORGET         %.14s", ble::savedName);
+        else snprintf(r[3], sizeof r[3], "DISCONNECT");
+        int rows = 4 + ble::devN, first = setSel > 6 ? setSel - 6 : 0;
+        for(int i = first, y = 15; i < rows && y < 104; i++, y += 14){
+            if(i < 4) snprintf(line, sizeof line, "%s", r[i]);
+            else {
+                const ble::Dev &d = ble::dev[i - 4];
+                bool cur = bleLink && !strcmp(d.addr, ble::savedAddr);
+                snprintf(line, sizeof line, "%c %-16.16s %4d %s", cur ? '*' : ' ', d.name, d.rssi, d.midi ? "MIDI" : "");
+            }
+            setRow(i, setSel, y, line);
+            if(i == 3 && rows > 4) ui::hdots(0, y + 12, DISP_W);
+        }
+        char info[40];
+        if(!ble::available()) snprintf(info, sizeof info, "INSTALL NimBLE-Arduino FOR BT");
+        else if(bleLink) snprintf(info, sizeof info, "%.1f MS  PK %lu  LOST %lu", ble::linkIntervalUs / 1000.0f, (unsigned long)ble::sentPk, (unsigned long)(ble::lost + ble::failPk));
+        else snprintf(info, sizeof info, "ENTER OK  ESC BACK  GO CLOSE");
+        setFoot(info);
+        present(); return;
+    }
+    if(setPage == SP_MIDI){
+        char a[24], b[24];
+        chName(a, sizeof a, chReqSyn >= 0 ? chReqSyn : chSyn, PROFILES[activeProfile].ch);
+        chName(b, sizeof b, chReqDrm >= 0 ? chReqDrm : chDrm, drm::CH);
+        snprintf(line, sizeof line, "SYNTH CH   < %s >", a); setRow(0, setSel, 15, line);
+        snprintf(line, sizeof line, "DRUM CH    < %s >", b); setRow(1, setSel, 29, line);
+        ui::hdots(0, 42, DISP_W);
+        if(grooveMode){
+            ui::text(4, 48, jiantMode ? "JIANT MODE: TRACK N ON CH N (1-6)." : "GROOVEBOX: SHRUB CH 4 / 5 / 10.");
+            ui::text(4, 60, "THESE APPLY TO THE SINGLE ENGINES");
+            ui::text(4, 72, "(BOOT DIN OR USB).");
+        } else {
+            char t[40]; snprintf(t, sizeof t, "ORIGINAL = THE PROFILE (%s CH%d)", PROFILES[activeProfile].name, PROFILES[activeProfile].ch);
+            ui::text(4, 48, t);
+            ui::text(4, 60, "SYNTH CH: ENGINES 1-9, NOTES + CC.");
+            ui::text(4, 72, "DRUM CH: ENGINE 0 (SHRUB DRUMS 10).");
+            ui::text(4, 84, "TAB STILL PICKS THE CC MAP.");
+        }
+        setFoot("</> CHANGE  ESC BACK  GO CLOSE");
+        present(); return;
+    }
+    if(setPage == SP_POWER){
+        { char bar[8]; for(int i = 0; i < BRI_N; i++) bar[i] = i <= briLvl ? '#' : '.'; bar[BRI_N] = 0;
+          snprintf(line, sizeof line, "BRIGHTNESS < %s > %d%%", bar, (BRI[briLvl] * 100 + 127) / 255); setRow(0, setSel, 15, line); }
+        { static const char* const LM[LED_MODES] = {"OFF", "ON (SCREEN 100%)"}; snprintf(line, sizeof line, "LED        < %s >", LM[ledMode]); setRow(1, setSel, 29, line); }
+        snprintf(line, sizeof line, "DIM AFTER  < %s >", DIM_NAMES[dimIdx]); setRow(2, setSel, 43, line);
+        snprintf(line, sizeof line, "DIM TO     < %s >", DIMTO_NAMES[dimToIdx]); setRow(3, setSel, 57, line);
+        ui::hdots(0, 70, DISP_W);
+        if(batPct >= 0) snprintf(line, sizeof line, "BATTERY  %d.%02d V   %d %%", batMv / 1000, (batMv % 1000) / 10, batPct);
+        else snprintf(line, sizeof line, "BATTERY  NO READING");
+        ui::text(4, 76, line);
+        int mins, rate = batRate(&mins);
+        if(rate == -999) snprintf(line, sizeof line, "TREND    MEASURING (%d/5 MIN)", mins < 0 ? 0 : mins);
+        else if(rate > 0) snprintf(line, sizeof line, "TREND    +%d %%/H  CHARGING (USB)", rate);
+        else if(rate == 0) snprintf(line, sizeof line, "TREND    STEADY (USB OR < 1 %%/H)");
+        else { int left = batPct * 60 / -rate; snprintf(line, sizeof line, "TREND    %d %%/H  ~%dH %02dM LEFT", rate, left / 60, left % 60); }
+        ui::text(4, 88, line);
+        uint32_t up = millis() / 60000; snprintf(line, sizeof line, "UP       %luH %02luM", (unsigned long)(up / 60), (unsigned long)(up % 60));
+        ui::text(4, 100, line);
+        setFoot("</> CHANGE  ESC BACK  GO CLOSE");
+        present(); return;
+    }
+    // SP_MAP
+    ui::text(4, 20, "MIDI MAPPING: COMING SOON");
+    ui::text(4, 36, "YOUR OWN CC MAP PER SYNTH: LEARNED");
+    ui::text(4, 48, "FROM THE SYNTH'S KNOBS (MIDI IN)");
+    ui::text(4, 60, "OR TYPED IN, WITH A MANUAL PAGE.");
+    setFoot("ESC BACK  GO CLOSE");
+    present();
+}
+
+// ─────────────────────────────────────────────────────────────────
+// MANUAL (Esc): one page per engine / groovebox window / JIANT track
+// ─────────────────────────────────────────────────────────────────
+
+static constexpr int MAN_ROWS = 8;
+static const char* const MAN_MEL[] = {
+ "MELODY: EUCLIDEAN LEAD",
+ "A Euclidean rhythm, a second one for",
+ "the accents; it turns a step a bar.",
+ "Pitches walk the scale: mostly steps,",
+ "a leap answered by a step back, the",
+ "accents on root, 3rd or 5th, the loop",
+ "ends on root or 5th.",
+ "",
+ "V    new pattern",
+ "F    new line, same rhythm",
+ "Z    scale",
+ "UP/DN energy: density + filter",
+ "</>  root   - =  octave",
+};
+static const char* const MAN_BAS[] = {
+ "BASS: RIFFS",
+ "A one-bar riff from the style's set",
+ "(tech house, deep, techno), 1-4 steps",
+ "changed the same way every bar: a",
+ "ghost, an octave, a dropped note.",
+ "Bar 4 ends differently (approach,",
+ "octave run, breath).",
+ "",
+ "V    new riff     F  new variation",
+ "Z    style        X  scale",
+ "UP/DN energy: more changes + filter",
+ "</>  root   - =  octave",
+};
+static const char* const MAN_185[] = {
+ "ML-185: STOCHASTIC STAGES (3ST)",
+ "8 stages: pitch, velocity, length",
+ "1-8 and a mode: 0 none, I one hit,",
+ "II every pulse (division 1-4),",
+ "I- one hit held. Info line: 3I 5M2..",
+ "",
+ "V    new notes (3st Random)",
+ "F    new layout, same notes",
+ "Z    RAW / SCALE / GATE",
+ "     (as is / to the scale / only",
+ "     the stages in the scale)",
+ "X    scale",
+ "C    PLAIN / PROB / RATCH / PROB+RAT",
+ "SH+C length 16 / FREE (polymetric)",
+ "UP/DN RAW octave  </> root",
+};
+static const char* const MAN_ACD[] = {
+ "ACID: 303 LINES",
+ "Pitches from the scale: root most,",
+ "then octave, 7th, 5th, 3rd, 2nd.",
+ "Beats always play, the rest by",
+ "chance. 3-5 accents (open the",
+ "filter), 2-3 slides as overlapping",
+ "notes: real slides on TB-3 / SHRUB.",
+ "",
+ "V    new line",
+ "F    new pitches, same rhythm",
+ "Z    scale",
+ "UP/DN energy: density + filter",
+ "</>  root   - =  octave",
+};
+static const char* const MAN_ELC[] = {
+ "ELECTRO: RIFFS",
+ "DREX: 16ths with octave jumps.",
+ "ROBO: straight, mechanical figures.",
+ "BRKS: space and pushes.",
+ "Short gates, accents open the",
+ "filter, bar 4 ends differently.",
+ "",
+ "V    new riff     F  variation",
+ "Z    style        X  scale",
+ "UP/DN energy  </> root  - = octave",
+};
+static const char* const MAN_TUR[] = {
+ "TURING: SHIFT REGISTER LOOP",
+ "A 16-bit register: pitch, gate,",
+ "accent and slide come from its bits.",
+ "Each pass a bit may flip: 30% x",
+ "(energy/127)^2. Energy low = locked",
+ "loop, high = it keeps changing.",
+ "",
+ "V    new register",
+ "F    flip 2-3 bits by hand",
+ "Z    range 1-3 octaves",
+ "X    scale",
+ "UP/DN energy = flip chance",
+ "</>  root",
+};
+static const char* const MAN_ARP[] = {
+ "ARP: 16 FIGURES OVER CHORDS",
+ "Detroit / trance progressions.",
+ "Holes, ghosts, ties repeat every bar,",
+ "bar 4 its own; starts over on each",
+ "chord.",
+ "",
+ "V    new pattern",
+ "F    new holes / ghosts / ties",
+ "Z    figure (UP UPDN ALBRT GLASS..)",
+ "X    rate (normal / half)",
+ "C    scale",
+ "UP/DN energy  </> root  - = octave",
+};
+static const char* const MAN_STB[] = {
+ "STABS: DUB TECHNO CHORDS",
+ "The dub figure (and-of-1 + more) or",
+ "offbeat stabs, chords moving in",
+ "parallel. Energy adds stabs on fixed",
+ "places. On SHRUB a dub echo scene.",
+ "",
+ "V    new pattern",
+ "F    flux",
+ "Z    colour: m7 / m9 / min / sus",
+ "X    scale",
+ "UP/DN energy  </> root  - = octave",
+};
+static const char* const MAN_PAD[] = {
+ "PAD: ATMOSPHERES",
+ "Deep / Detroit chords, held; shared",
+ "tones keep sounding. Sparkles",
+ "between the changes, more with",
+ "energy. On SHRUB a full scene.",
+ "",
+ "V    new pattern",
+ "Z    scene: DUB / AIR / DARK / GLASS",
+ "X    entry: on the change or late",
+ "C    scale",
+ "UP/DN energy  </> root  - = octave",
+};
+static const char* const MAN_DRM[] = {
+ "DRUMS: 16 GENRES + GRIDS",
+ "8 lanes (kick snare clap hats tom",
+ "rim cowbell); a step hits when its",
+ "level clears the density. Hat lines,",
+ "ghosts, bar 2/4 variations, a fill",
+ "in bar 4. Energy sweeps the same",
+ "groove denser or sparser.",
+ "",
+ "V    new pattern   F  flux",
+ "Z    genre (or </>)",
+ "X    complexity",
+ "UP/DN energy",
+ "Channel: SHRUB drums 10 (SETTINGS)",
+};
+static const char* const MAN_GRD[] = {
+ "GRIDS (MUTABLE INSTRUMENTS)",
+ "A 5x5 map of drum patterns: X / Y",
+ "pick a point, the pattern is mixed",
+ "from the 4 nodes around it. Energy",
+ "is the fill: kick first, then hats,",
+ "then snare. Level >192 = accent.",
+ "",
+ "</>     X        SHIFT+</>  Y",
+ "X key   MAP / EUCLID",
+ "C       chaos 0/32/64/96/127",
+ "V       new point (Euclid lengths)",
+ "F       new chaos",
+ "OPT     tilt = X / Y",
+};
+static const char* const MAN_GBAS[] = {
+ "GROOVEBOX BASS",
+ "Written against the kick: it reads",
+ "the drums and answers them. Each V",
+ "a riff on the pattern; bars 2 and 4",
+ "answer, bar 4 a turnaround.",
+ "",
+ "V    new riff     F  vary",
+ "Z    pattern      X  kick reading",
+ "C    scale",
+ "</>  octave -2..+2",
+ "UP/DN energy",
+ "A S D mute bass / synth / drums",
+};
+static const char* const MAN_GSYN[] = {
+ "GROOVEBOX SYNTH",
+ "Stabs, Pad, Arp or Melody over the",
+ "style's progression. It leaves room",
+ "when the bass is busy.",
+ "",
+ "V    new part     F  flux",
+ "Z    part         X  sound",
+ "C    scale",
+ "</>  root (the bass follows)",
+ "UP/DN energy   - =  octave",
+};
+static const char* const MAN_GDRM[] = {
+ "GROOVEBOX DRUMS",
+ "The drum style drives everything:",
+ "tempo range, bass, synth part,",
+ "progression.",
+ "",
+ "V    new pattern  F  flux",
+ "Z    style (or </>)",
+ "X    complexity",
+ "UP/DN energy",
+ "HOLD V  new everything",
+ "TAB  next window   M  mute all",
+};
+static const char* const MAN_JSYN[] = {
+ "JIANT T3: LEAD (CH 3)",
+ "Melody, ML-185 or Turing over the",
+ "groovebox harmony.",
+ "",
+ "V    new lead     F  flux",
+ "Z    MELODY / ML-185 / TURING",
+ "X    the lead's mode (185 / Turing)",
+ "C    scale",
+ "</>  root (everything follows)",
+ "UP/DN energy",
+ "1-6  mute T1-T6   TAB next track",
+};
+static const char* const MAN_JCHD[] = {
+ "JIANT T4: CHORDS (CH 4)",
+ "The progression's chord, voiced near",
+ "the last one.",
+ "",
+ "Z    rhythm: STAB OFFBEAT PUMP DUB",
+ "     PAD SYNC",
+ "X    voicing: TRIAD 7TH SUS OPEN",
+ "C    gate: SHORT MED LONG",
+ "V    new rhythm   F  vary",
+ "</>  octave       UP/DN energy",
+ "Auto (I): CC102 breathes over 4 bars",
+};
+static const char* const MAN_JARP[] = {
+ "JIANT T5: ARP (CH 5)",
+ "The chord's tones over 1-3 octaves,",
+ "a 2-bar figure, bar 4 its own.",
+ "",
+ "Z    UP DOWN UP-DN RANDOM PEDAL",
+ "X    rate 1/16  1/8  1/32",
+ "C    range 1-3 octaves",
+ "V    new figure   F  vary",
+ "</>  octave       UP/DN energy",
+ "Auto (I): CC102 sweeps over 2 bars",
+};
+static const char* const MAN_JACD[] = {
+ "JIANT T6: ACID (CH 6)",
+ "A 303 line on the chord's root: root",
+ "most, octave, 5th, 3rd, 7th, 9th.",
+ "Accents open the filter, slides are",
+ "overlapping notes.",
+ "",
+ "Z    density SPARSE MID BUSY",
+ "X    slides LOW MID HIGH",
+ "C    accents LOW MID HIGH",
+ "V    new line     F  vary",
+ "</>  octave       UP/DN energy",
+ "Auto (I): CC102/103/104",
+};
+static const char* const MAN_COMMON[] = {
+ "",
+ "-- EVERYWHERE --",
+ "SPACE play/stop   [ ] BPM",
+ "I     automation on/off (A badge)",
+ "M     mute   B undo   P preset",
+ "R     REC: follow the recorder",
+ "      (hold R: length, count-in)",
+ "OPT   tilt -> energy",
+ "SHIFT+1-8 save  CTRL+1-8 load",
+ "FN    key map    GO settings",
+ "ESC   this manual",
+};
+#define MANPAGE(a) { a, (int)(sizeof(a) / sizeof(a[0])) }
+struct ManPage { const char* const* l; int n; };
+static ManPage manPage(){
+    if(grooveMode){
+        int w = grv::g.win;
+        if(w == grv::W_DRM) return drm::genre == drm::GENRE_GRIDS ? ManPage MANPAGE(MAN_GRD) : ManPage MANPAGE(MAN_GDRM);
+        if(w == grv::W_BAS) return ManPage MANPAGE(MAN_GBAS);
+        if(jiantMode){
+            if(w == grv::W_CHD) return ManPage MANPAGE(MAN_JCHD);
+            if(w == grv::W_ARP) return ManPage MANPAGE(MAN_JARP);
+            if(w == grv::W_ACD) return ManPage MANPAGE(MAN_JACD);
+            return ManPage MANPAGE(MAN_JSYN);
+        }
+        return ManPage MANPAGE(MAN_GSYN);
+    }
+    switch(engine){
+        case ENGINE_MELODY:  return ManPage MANPAGE(MAN_MEL);
+        case ENGINE_BASS:    return ManPage MANPAGE(MAN_BAS);
+        case ENGINE_ML185:   return ManPage MANPAGE(MAN_185);
+        case ENGINE_ACID:    return ManPage MANPAGE(MAN_ACD);
+        case ENGINE_ELECTRO: return ManPage MANPAGE(MAN_ELC);
+        case ENGINE_TURING:  return ManPage MANPAGE(MAN_TUR);
+        case ENGINE_ARP:     return ManPage MANPAGE(MAN_ARP);
+        case ENGINE_STABS:   return ManPage MANPAGE(MAN_STB);
+        case ENGINE_PAD:     return ManPage MANPAGE(MAN_PAD);
+        default:             return drm::genre == drm::GENRE_GRIDS ? ManPage MANPAGE(MAN_GRD) : ManPage MANPAGE(MAN_DRM);
+    }
+}
+// Lines of the current page (the common keys appended); line(i) fills *out if given
+static int manLines(const char** out, int i = -1){
+    ManPage p = manPage();
+    int n = p.n + (int)(sizeof(MAN_COMMON) / sizeof(MAN_COMMON[0]));
+    if(out && i >= 0 && i < n) *out = i < p.n ? p.l[i] : MAN_COMMON[i - p.n];
+    return n;
+}
+static void renderManual(){
+    sprite.fillSprite(C_BLK);
+    const char* nm = grooveMode ? grv::WIN_NAMES[grv::g.win] : ENG_NAMES[engine];
+    char t[20]; snprintf(t, sizeof t, "MANUAL  %s", nm);
+    ui::header("MAN", t, currentBpm, isPlaying, isMuteAll, !isMuteCC);
+    int n = manLines(nullptr);
+    if(manTop > n - MAN_ROWS) manTop = max(0, n - MAN_ROWS);
+    for(int k = 0; k < MAN_ROWS && manTop + k < n; k++){
+        const char* l = ""; manLines(&l, manTop + k);
+        bool title = (manTop + k == 0) || (l[0] == '-' && l[1] == '-');
+        if(title && manTop + k == 0){ sprite.fillRect(0, 14 + k * 12, DISP_W, 12, ui::FG); ui::text(4, 16 + k * 12, l, 1, ui::BG); }
+        else ui::text(4, 16 + k * 12, l);
+    }
+    if(n > MAN_ROWS){                                  // scroll bar
+        int h = 96 * MAN_ROWS / n, y = 14 + 96 * manTop / n;
+        sprite.fillRect(DISP_W - 3, y, 2, max(h, 6), ui::FG);
+    }
+    char f[40]; snprintf(f, sizeof f, "^v SCROLL  </> PAGE  ESC CLOSE  %d/%d", min(n, manTop + MAN_ROWS), n);
+    setFoot(f);
+    present();
+}
+
+// ─────────────────────────────────────────────────────────────────
+// REC (hold R): length, count-in, the end; and how it works
+// ─────────────────────────────────────────────────────────────────
+static void renderRecMenu(){
+    sprite.fillSprite(C_BLK);
+    ui::header("REC", "FOLLOW THE RECORDER", currentBpm, isPlaying, isMuteAll, !isMuteCC);
+    char line[44];
+    snprintf(line, sizeof line, "LENGTH     < %d BARS >", REC_LEN[recLenIdx]); setRow(0, recSel, 15, line);
+    snprintf(line, sizeof line, "COUNT-IN   < %s >", recCountIn ? "1 BAR (16 STEPS)" : "OFF"); setRow(1, recSel, 29, line);
+    snprintf(line, sizeof line, "AT THE END < %s >", recEndStop ? "SEND STOP" : "QUIET"); setRow(2, recSel, 43, line);
+    ui::hdots(0, 56, DISP_W);
+    ui::text(4, 61, "R: STOP, WAIT FOR CLOCK + START (USB,");
+    ui::text(4, 72, "DIN IN OR BT). COUNT-IN: SKIP 1 BAR,");
+    ui::text(4, 83, "THEN PLAY THE BARS ON THEIR CLOCK AND");
+    ui::text(4, 94, "GO QUIET AFTER THE LAST STEP. R AGAIN");
+    ui::text(4, 105, "OR SPACE: CANCEL.");
+    setFoot("^v ROW  </> CHANGE  R/ESC CLOSE");
     present();
 }
 
@@ -415,7 +913,8 @@ static void renderBle(int sel){
 // ─────────────────────────────────────────────────────────────────
 static void renderPreset(int sel, bool pending){
     sprite.fillSprite(C_BLK);
-    ui::header("PRE", "SHRUB", currentBpm, isPlaying, isMuteAll, !isMuteCC);
+    char who[16]; if(jiantMode) snprintf(who, sizeof who, "JIANT T%d", grv::WIN_TRACK[grv::g.win]); else snprintf(who, sizeof who, "SHRUB");
+    ui::header("PRE", who, currentBpm, isPlaying, isMuteAll, !isMuteCC);
     char num[6]; snprintf(num, sizeof num, "%03d", sel + 1);
     ui::text(DISP_W / 2, 62, num, 5, ui::FG, MC_DATUM);
     char a[8], b[8];
@@ -438,7 +937,19 @@ static void renderHelp(){
     ui::header("KEYS", ENG_NAMES[engine], currentBpm, isPlaying, false, false, bv[0] ? bv : nullptr);
     const char* L[9];
     int n = 0;
-    if(grooveMode){
+    if(jiantMode){
+        int w = grv::g.win;
+        L[n++] = "SPC PLAY  V NEW  HOLD V ALL  B UNDO";
+        L[n++] = "TAB T1-T6  1-6 MUTE  M ALL  I AUTO";
+        L[n++] = w==grv::W_DRM ? "Z </> STYLE  X CPLX  F FLUX" : w==grv::W_BAS ? "Z PATTERN  X KICK  C SCALE  F VARY" :
+                 w==grv::W_SYN ? "Z LEAD  X MODE  C SCALE  F FLUX" : w==grv::W_CHD ? "Z RHYTHM  X VOICING  C GATE  F VARY" :
+                 w==grv::W_ARP ? "Z DIR  X RATE  C RANGE  F VARY" : "Z DENSITY  X SLIDE  C ACCENT  F VARY";
+        L[n++] = w==grv::W_DRM ? "UP/DN ENERGY  </> STYLE" : w==grv::W_SYN ? "UP/DN ENERGY  </> ROOT  -= OCT" : "UP/DN ENERGY  </> OCTAVE";
+        L[n++] = "JIANT: ROUTE CH1-6, DRUM ON T1";
+        L[n++] = "[ ] BPM SHIFT+1-8 SAVE OPT TILT";
+        L[n++] = "CTRL+1-8 LOAD, ENTER CONFIRMS";
+        L[n++] = "FN+[ ]LAT +R LAT0 +M AUTO +O ROT";
+    } else if(grooveMode){
         L[n++] = "SPC PLAY  V NEW  HOLD V ALL  B UNDO";
         L[n++] = "TAB BAS/SYN/DRM A S D MUTE M ALL I MAN";
         L[n++] = grv::g.win==grv::W_DRM ? (drm::genre == drm::GENRE_GRIDS ? "Z STYLE </> X SH</> Y X MODE C CHAOS" : "Z </> STYLE  X CPLX  F FLUX") :
@@ -488,6 +999,7 @@ static void renderUI(){
     if(grooveMode){
         if(grv::g.win==grv::W_DRM)      renderDrums();
         else if(grv::g.win==grv::W_BAS) renderGrvBass();
+        else if(grv::g.win>=grv::W_CHD) renderJnt(grv::g.win - grv::W_CHD);
         else                            renderSeq();
         grooveStrip();
     }
@@ -495,7 +1007,25 @@ static void renderUI(){
     else                          renderSeq();
 
     uint32_t now=millis();
-    if(loadArm>=0){
+    if(xRec != XR_OFF && !(xRec == XR_RUN && xIdx >= xCountTicks())){   // REC: waiting / counting in
+        int x = 30, y = 30, w = 180, h = 62;
+        sprite.fillRect(x, y, w, h, ui::BG);
+        sprite.drawRect(x, y, w, h, ui::FG); sprite.drawRect(x + 2, y + 2, w - 4, h - 4, ui::FG);
+        char m[24];
+        if(xRec == XR_WAIT){
+            snprintf(m, sizeof m, "REC %d BARS", REC_LEN[recLenIdx]);
+            ui::text(DISP_W/2, y + 15, m, 2, ui::FG, MC_DATUM);
+            ui::text(DISP_W/2, y + 34, "WAITING FOR CLOCK + START", 1, ui::FG, MC_DATUM);
+            ui::text(DISP_W/2, y + 48, recCountIn ? "COUNT-IN 1 BAR   R CANCEL" : "NO COUNT-IN   R CANCEL", 1, ui::FG, MC_DATUM);
+        } else {
+            int beat = (xIdx < 0 ? 0 : xIdx) / 24 + 1;
+            snprintf(m, sizeof m, "COUNT-IN %d", beat);
+            ui::text(DISP_W/2, y + 20, m, 2, ui::FG, MC_DATUM);
+            snprintf(m, sizeof m, "THEN %d BARS   %d BPM", REC_LEN[recLenIdx], currentBpm);
+            ui::text(DISP_W/2, y + 44, m, 1, ui::FG, MC_DATUM);
+        }
+    }
+    else if(loadArm>=0){
         char m[16]; snprintf(m, sizeof(m), "LOAD %d?", loadArm + 1);
         int x = 50, y = 36, w = 140, h = 46;
         sprite.fillRect(x, y, w, h, ui::BG);

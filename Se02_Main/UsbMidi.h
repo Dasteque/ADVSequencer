@@ -70,6 +70,15 @@ static void begin(){
 }
 
 static inline bool mounted(){ return started && tud_mounted(); }
+// What the host sent us: only the realtime bytes (clock, Start, Continue, Stop) are handed on
+template<class F> static void readRT(F f){
+    if(!mounted()) return;
+    uint8_t pkt[4];
+    for(int k = 0; k < 32 && tud_midi_available(); k++){
+        if(!tud_midi_packet_read(pkt)) break;
+        if(pkt[1] >= 0xF8) f(pkt[1]);
+    }
+}
 
 // One MIDI message -> one 4-byte USB-MIDI packet (cable 0).
 // Never blocks the clock: if nobody is listening the message is dropped,
@@ -90,6 +99,7 @@ static void send(uint8_t st, uint8_t d1, uint8_t d2, uint8_t n){
 static void begin(){}
 static inline bool mounted(){ return false; }
 static void send(uint8_t, uint8_t, uint8_t, uint8_t){}
+template<class F> static void readRT(F){}
 
 #endif
 

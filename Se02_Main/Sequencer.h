@@ -595,6 +595,7 @@ static void restoreSnapshot(const Snapshot &s){
 static inline bool canUndo(){ return undoSnap.valid && undoSnap.eng==engine; }
 
 #include "Groove.h"                                    // groovebox mode (boot option 3)
+#include "Jiant.h"                                     // JIANT FM mode (boot option 4): tracks 4..6
 
 // Pending pattern requests (V / F / Z / engine or scale change).
 // Called from prepareStep while playing, and from loop() while stopped,

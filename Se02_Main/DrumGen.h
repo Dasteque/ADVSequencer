@@ -31,6 +31,7 @@ namespace drm {
 // ─────────────────────────────────────────────────────────────────
 
 static const uint8_t CH = 10;          // SHRUB: GLOBAL > MIDI IN > DRUM CH
+static inline uint8_t ch(){ return jiantMode ? 1 : (!grooveMode && chDrm) ? chDrm : CH; }   // JIANT FM: the DRUM track (T1); Settings > MIDI: the drum channel
 static const int     LEN = 64;         // 4 bars of 16ths (globalStep range)
 
 enum Voice { V_K1, V_K2, V_SD1, V_CLAP, V_SD2, V_LTOM, V_CHAT, V_HTOM, V_COW, V_FMP, V_OHAT, V_RIM, V_N };
@@ -497,9 +498,9 @@ static uint8_t onMask = 0;          // lanes whose note is still on (NoteOff aft
 static uint8_t onNote[L_N];         // the note each of them was started with (a regen can change laneNote meanwhile)
 static uint8_t rollLane = 0, rollN = 0;
 
-static void noteOn (uint8_t n, uint8_t v){ midiSend(drumBus(), 0x90 | (CH - 1), n, v, 3); }
-static void noteOff(uint8_t n)           { midiSend(drumBus(), 0x80 | (CH - 1), n, 0, 3); }
-static void cc(uint8_t c, uint8_t v)     { midiSend(drumBus(), 0xB0 | (CH - 1), c, v, 3); }
+static void noteOn (uint8_t n, uint8_t v){ midiSend(drumBus(), 0x90 | (ch() - 1), n, v, 3); }
+static void noteOff(uint8_t n)           { midiSend(drumBus(), 0x80 | (ch() - 1), n, 0, 3); }
+static void cc(uint8_t c, uint8_t v)     { midiSend(drumBus(), 0xB0 | (ch() - 1), c, v, 3); }
 
 static void allOff(){
     for(int l = 0; l < L_N; l++) if(onMask & (1u << l)) noteOff(onNote[l]);
@@ -541,7 +542,7 @@ static void tick(int t, int idx){
 
 // The kit over MIDI, a couple of messages per call so the clock never waits
 static void serviceKit(int budget){
-    if(!kitPending || isMuteCC) return;
+    if(!kitPending || isMuteCC || jiantMode) return;   // JIANT: CC 16-23 are the engine's values, SHRUB's kit CCs would land there
     if(!sentInit){ for(int v = 0; v < V_N; v++){ sentLevel[v] = -1; for(int k = 0; k < 4; k++) sentKnob[v][k] = -1; } sentInit = true; }
     while(budget > 0){
         if(kitPos < V_N){

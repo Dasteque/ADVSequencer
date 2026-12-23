@@ -21,8 +21,14 @@
 
 namespace grv {
 
-enum { W_BAS, W_SYN, W_DRM, W_N };                    // same order as the mute keys A S D
-static const char* const WIN_NAMES[W_N] = {"BAS", "SYN", "DRM"};
+enum { W_BAS, W_SYN, W_DRM, W_CHD, W_ARP, W_ACD, W_N };   // the first three: the mute keys A S D; the last three: JIANT mode (Jiant.h)
+static const char* const WIN_NAMES[W_N] = {"BAS", "SYN", "DRM", "CHD", "ARP", "ACD"};
+static inline int winN(){ return jiantMode ? W_N : 3; }
+// JIANT's tracks in window order: T1 DRM, T2 BAS, T3 SYN, T4 CHD, T5 ARP, T6 ACD
+static const uint8_t WIN_TRACK[W_N] = {2, 3, 1, 4, 5, 6};
+static const uint8_t TRACK_WIN[7] = {0, W_DRM, W_BAS, W_SYN, W_CHD, W_ARP, W_ACD};
+// Jiant.h's parts (defined there; they do nothing outside JIANT mode)
+static void jStyle(); static void jNewAll(); static void jProcess(); static void jSnap(); static void jUndo(); static void jResetCC();
 
 // ── How the bass treats the kick ──
 //  ANSWER   the kick's steps belong to the kick: the bass rests there and answers between
@@ -107,11 +113,13 @@ static inline const Style& style(){ return STY[drm::genre == drm::GENRE_GRIDS ? 
 
 // The synth parts Z cycles through
 static const uint8_t PARTS[4] = {ENGINE_STABS, ENGINE_PAD, ENGINE_ARP, ENGINE_MELODY};
+// JIANT mode: T3 is the lead (chords and arp have their own tracks, T4 and T5)
+static const uint8_t JPARTS[3] = {ENGINE_MELODY, ENGINE_ML185, ENGINE_TURING};
 
 // ── State (saved in a groovebox slot; drums and synth live in the normal state) ──
 struct GrvState { uint32_t bSeed, vSeed; uint8_t arch, km, prog, win; };
 static GrvState g = {0x51A7u, 0xB055u, 0, KM_SUSTAIN, 0, W_BAS};
-static volatile bool mute[W_N] = {false, false, false};
+static volatile bool mute[W_N] = {false, false, false, false, false, false};
 static volatile int8_t bOct = 0;               // bass octave, Left / Right in BAS (-2 .. +2), on top of the style's register
 static int8_t PROF_SYN = 3, PROF_BAS = 4;      // found by flag at init
 
@@ -361,7 +369,11 @@ static int16_t bcc[128];
 static uint8_t scnPos = 0xFF;
 static inline uint8_t basBus(){ return (PROFILES[PROF_BAS].flags & PF_USB) ? fm1Bus() : (uint8_t)BUS_DIN; }
 static inline uint8_t basCh(){ return (uint8_t)((PROFILES[PROF_BAS].ch - 1) & 0x0F); }
+// JIANT mode: the 303 voice's cutoff, resonance and accent go to T2's CC102 / CC103 / CC104 (drive);
+// its wave, envelope, decay and glide have no place there and are not sent.
+static inline uint8_t jMap(uint8_t c){ return c == 115 ? 102 : c == 116 ? 103 : c == 119 ? 104 : 0xFF; }
 static void bCC(uint8_t c, uint8_t v){
+    if(jiantMode) c = jMap(c);
     if(isMuteCC || c >= 128) return;
     v &= 0x7F; if(bcc[c] == v) return;
     midiSend(basBus(), 0xB0 | basCh(), c, v, 3); bcc[c] = v;
@@ -374,7 +386,7 @@ static void sceneService(){
     const uint8_t c[5] = {89, 116, 117, 118, 13}, v[5] = {t.wave, t.res, t.env, t.dcy, 40};
     bCC(c[scnPos], v[scnPos]); scnPos++;
 }
-static void resetCC(){ for(int i = 0; i < 128; i++) bcc[i] = -1; scene(); }
+static void resetCC(){ for(int i = 0; i < 128; i++) bcc[i] = -1; scene(); jResetCC(); }
 
 // ── Bass player (MIDI task) ──
 static int  cur = -1;         // the note sounding
@@ -439,13 +451,16 @@ static void applyStyle(){
     const Style &st = style();
     g.km = st.km; g.arch = 0;
     curScale = (Scale)st.scl[0];
-    if(engine != (Engine)st.part){ engine = (Engine)st.part; }
+    Engine p = (Engine)st.part;
+    if(jiantMode) p = st.tone == BT_TECHNO ? ENGINE_TURING : ENGINE_MELODY;   // T3: the lead
+    if(engine != p){ engine = p; }
     scene();
+    jStyle();
 }
 
 // ── Undo of the last V (synth and drums through the normal snapshot, the bass seeds here) ──
 static GrvState undoG; static bool undoOk = false;
-static void snap(){ takeSnapshot(undoSnap); undoG = g; undoOk = true; }
+static void snap(){ takeSnapshot(undoSnap); undoG = g; undoOk = true; jSnap(); }
 
 // Requests from the loop, on the MIDI task while playing (prepareStep) or in loop() when stopped
 static void process(){
@@ -455,13 +470,14 @@ static void process(){
             Snapshot c; takeSnapshot(c); GrvState gc = g;
             engine = undoSnap.eng; restoreSnapshot(undoSnap); drm::regen(); g = undoG; syncProg(); if(structEngine()) renderEngine();
             undoSnap = c; undoG = gc;
+            jUndo();
         }
     }
     if(tNewAll){ tNewAll = false; tNewSyn = tNewBas = tNewDrm = false; snap();
         const Style &st = style();
         curScale = (Scale)st.scl[esp_random() % 2];
         g.arch = (uint8_t)(esp_random() % 3);
-        drm::fresh(); newBass(); newSynth(); scene();
+        drm::fresh(); newBass(); newSynth(); scene(); jNewAll();
     }
     if(tNewDrm){ tNewDrm = false; snap(); drm::fresh(); }
     if(tNewBas){ tNewBas = false; snap(); newBass(); }
@@ -474,6 +490,7 @@ static void process(){
     }
     if(tPartEng >= 0){ snap(); engine = (Engine)tPartEng; tPartEng = -1; newSynth(); }
     if(tDrmRegen){ tDrmRegen = false; drm::regen(); }
+    jProcess();
     uint32_t sig = signature();
     if(sig != lastSig){ lastSig = sig; render(); }
 }
@@ -481,13 +498,18 @@ static void process(){
 // Boot into the groovebox: SHRUB's two voices, the style's parts, a first groove
 static void init(){
     for(int i = 0; i < NUM_PROFILES; i++){
+        if(jiantMode){                                    // JIANT FM: T3 the lead, T2 the bass
+            if((PROFILES[i].flags & PF_JIANT) && PROFILES[i].ch == 3) PROF_SYN = (int8_t)i;
+            if((PROFILES[i].flags & PF_JIANT) && PROFILES[i].ch == 2) PROF_BAS = (int8_t)i;
+            continue;
+        }
         if(PROFILES[i].flags & PF_SHRUB) PROF_SYN = (int8_t)i;
         if(PROFILES[i].flags & PF_S303)  PROF_BAS = (int8_t)i;
     }
     activeProfile = PROF_SYN;
     resetCC();
     applyStyle();
-    drm::fresh(); newBass(); newSynth();
+    drm::fresh(); newBass(); newSynth(); jNewAll();
     lastSig = signature(); render();
 }
 

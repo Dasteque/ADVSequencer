@@ -135,6 +135,9 @@ struct KeyState { char code; bool curr,prev,pressed,held,released; uint32_t hold
 #ifndef KEY_TAB
 #define KEY_TAB    0x2B   // M5Cardputer Keyboard_def.h value
 #endif
+#ifndef KEY_BACKSPACE
+#define KEY_BACKSPACE 0x2A   // M5Cardputer Keyboard_def.h value
+#endif
 #define LAT_STEP  10
 #define LAT_MAX   999
 #define LAT_MIN   -999
@@ -186,6 +189,7 @@ static const char* NOTE_NAMES[]= {"C","C#","D","D#","E","F","F#","G","G#","A","A
 #define PF_USB              0x02   // this synth is reached over USB-MIDI in USB mode (FM-1)
 #define PF_SHRUB            0x04   // SHRUB synth voice: every engine sends its own envelope / oscillator / FX scene
 #define PF_S303             0x08   // SHRUB 303 bass voice: Acid / Electro / Bass set its wave and accent
+#define PF_JIANT            0x10   // JIANT FM tracks: only in JIANT mode (boot option 4), Tab skips them
 
 static const DeviceProfile PROFILES[] = {
 //   name   ch flags                cutoff res  decay mod  attack sus  contour glide noise    delay   voices
@@ -209,11 +213,22 @@ static const DeviceProfile PROFILES[] = {
     // BASS CUT=115, BASS RES=116, BASS DCY=118, BASS ENV=117, BASS GLD=13.
     // Overlapping notes = slide, velocity > 100 = accent (both done by the sequencer).
     {"S303", 5, PF_USB|PF_S303,              115,  116, 118, CC_NONE, CC_NONE, CC_NONE, 117,   13,  CC_NONE, CC_NONE, 1},
+    // JIANT FM (JIANT mode only): track N on channel N (MENU > ROUTE CH1-6); CC102 / CC103 the
+    // track's post-filter cutoff / resonance, CC104 DRIVE (JIANT 0.6.96). The rest stays the track's sound.
+    {"JNT3", 3, PF_USB|PF_JIANT,     102,  103, CC_NONE, CC_NONE, CC_NONE, CC_NONE, CC_NONE, CC_NONE, CC_NONE, CC_NONE, 1},   // T3 lead
+    {"JNT2", 2, PF_USB|PF_JIANT,     102,  103, CC_NONE, CC_NONE, CC_NONE, CC_NONE, CC_NONE, CC_NONE, CC_NONE, CC_NONE, 1},   // T2 bass
 };
 #define NUM_PROFILES (int)(sizeof(PROFILES)/sizeof(PROFILES[0]))
 static int activeProfile = 0;
 static volatile int8_t profilePending = -1;   // set by TAB, applied by the MIDI task
-static inline uint8_t midiCh(){ return (uint8_t)((PROFILES[activeProfile].ch-1)&0x0F); }
+static bool grooveMode = false;                     // boot option 3: SHRUB groovebox (Groove.h)
+static bool jiantMode = false;                      // boot option 4: JIANT FM, six tracks (Groove.h + Jiant.h; grooveMode is on too)
+// Settings > MIDI: the synth and drum channels. 0 = ORIGINAL (the profile's channel; SHRUB's drums 10),
+// 1..16 = that channel. Only for the single engines: the groovebox and JIANT keep their fixed channels.
+static uint8_t chSyn = 0, chDrm = 0;
+static volatile int8_t chReqSyn = -1, chReqDrm = -1;   // asked by the menu, applied in the MIDI task (notes off first)
+static inline uint8_t synChNum(){ return (!grooveMode && chSyn) ? chSyn : PROFILES[activeProfile].ch; }
+static inline uint8_t midiCh(){ return (uint8_t)((synChNum()-1)&0x0F); }
 
 static inline uint8_t pCutoff()  { return PROFILES[activeProfile].ccCutoff; }
 static inline uint8_t pRes()     { return PROFILES[activeProfile].ccRes; }
@@ -285,7 +300,7 @@ static bool euclidHit(int s, int h, int l) {
 // ─────────────────────────────────────────────────────────────────
 
 struct InputSys {
-    KeyState k[40]; int n;
+    KeyState k[48]; int n;
     bool modShift, modCtrl, modFn;
     uint32_t rUp,rDn,rLt,rRt,rBU,rBD,rOU,rOD;
     void init() {
@@ -294,9 +309,9 @@ struct InputSys {
         char t[]={' ','v','b','f','c','z','x','e','m','r','o',
                   '1','2','3','4','5','6','7','8','9','0',
                   BTN_UP,BTN_DOWN,BTN_LEFT,BTN_RIGHT,'[',']','-','=',
-                  (char)KEY_TAB,(char)KEY_ENTER,'a','s','d','l',KEY_OPT_RAW,'p','i'};
+                  (char)KEY_TAB,(char)KEY_ENTER,'a','s','d','l',KEY_OPT_RAW,'p','i','`',(char)KEY_BACKSPACE};
         n=sizeof(t);
-        for(int i=0;i<n&&i<40;i++) k[i].code=t[i];
+        for(int i=0;i<n&&i<48;i++) k[i].code=t[i];
     }
     // Reads the PHYSICAL keys (the key map's first layer). isKeyPressed('1') fails
     // while Shift/Ctrl are held, because the library then reports '!' (second layer):
@@ -433,6 +448,32 @@ static volatile int8_t  rootShiftReq=0;       // root/octave moves requested whi
 static volatile bool    rootLimit=false;
 // Battery (ADC on G10, read every 5 s in loop): smoothed millivolts and an estimated percentage
 static int16_t batMv=0;
+// Settings > Energy saving: the screen dims after DIM_MS (0 = never) to DIM_TO; any key wakes it
+static const uint32_t DIM_MS[5] = {10000, 30000, 60000, 120000, 0};
+static const char* const DIM_NAMES[5] = {"10 S", "30 S", "1 MIN", "2 MIN", "NEVER"};
+static const uint8_t DIM_TO[3] = {0, 12, 40};
+static const char* const DIMTO_NAMES[3] = {"DARK", "5%", "15%"};
+static uint8_t dimIdx = 1, dimToIdx = 1;
+// The battery's trend: one reading a minute, the last 16 (Settings > Energy saving)
+static int8_t batMin[16]; static uint8_t batMinN = 0, batMinP = 0;
+// Settings (BtnGO): a root list and its pages; the manual (Esc): one page per engine or window
+enum SetPage { SP_ROOT, SP_BT, SP_MIDI, SP_POWER, SP_MAP };
+static bool setMenu = false; static uint8_t setPage = SP_ROOT; static int setSel = 0;
+static bool manOpen = false; static int manTop = 0;
+// REC (R): the Cardputer follows the recorder. Short R stops everything and waits for the
+// recorder's MIDI clock + Start; with COUNT-IN it lets one bar (96 clocks) go by first, then plays
+// REC_LEN bars, step for clock, and stops after the last step. Hold R: the REC window.
+enum { XR_OFF, XR_WAIT, XR_RUN };
+static volatile uint8_t xRec = XR_OFF;
+static volatile int xIdx = -1;                       // clocks since Start (0 = the first one)
+static const uint8_t REC_LEN[3] = {16, 32, 64};
+static uint8_t recLenIdx = 0, recCountIn = 1, recEndStop = 0;
+static volatile bool xRecReq = false, xCancelReq = false; static volatile uint8_t xDone = 0;   // 1 done, 2 stopped by the recorder
+static bool recMenu = false; static int recSel = 0;
+// Realtime bytes from Bluetooth (its notify callback) to the MIDI task: one writer, one reader
+static volatile uint8_t xinBuf[64]; static volatile uint8_t xinH = 0, xinT = 0;
+static inline void xinPush(uint8_t b){ uint8_t n = (uint8_t)((xinH + 1) & 63); if(n == xinT) return; xinBuf[xinH] = b; xinH = n; }
+static inline int xCountTicks(){ return recCountIn ? 96 : 0; }
 static int8_t  batPct=-1;                     // -1 = no reading yet
 static volatile uint32_t saveTime=0;
 static M5Canvas sprite(&M5Cardputer.Display);
@@ -470,7 +511,6 @@ static int shrubPreset = 0;
 static volatile int16_t pcPending = -1;
 struct GridsSave { uint8_t x, y, chaos, euclid, len[3]; };   // GRIDS' map point in a slot (its own key, gd_n)
 static bool tiltOn = false;                          // Opt: tilt sets energy (Cardputer-ADV IMU)
-static bool grooveMode = false;                     // boot option 3: SHRUB groovebox (Groove.h)
 static volatile bool lfoSync = false;               // SHRUB LFO1 in BPM (sync) mode: Fn+L, kept in flash
 static void (*usbOut)(uint8_t, uint8_t, uint8_t, uint8_t) = nullptr;   // set when USB mode starts
 static void (*bleOut)(uint8_t, uint8_t, uint8_t, uint8_t) = nullptr;   // set when Bluetooth MIDI starts (BleMidi.h)

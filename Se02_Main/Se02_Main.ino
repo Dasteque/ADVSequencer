@@ -202,6 +202,7 @@ static void fireStep(StepEvent &ev){
         if(grv::mute[grv::W_DRM]) drm::allOff(); else drm::fire(gs);
         drmIdx=gs; drmTick=0;
         grv::bassFire(gs);
+        if(jiantMode) jnt::fire(gs);              // JIANT: chords, arp, acid on tracks 4..6
         synMute=grv::mute[grv::W_SYN];
         yield=grv::synthYield(gs);
     }
@@ -257,7 +258,8 @@ static int8_t grvOctRam[8], grvOctLoad=0;
 static MlState mlSlotRam[8], mlLoadBuf; static bool mlLoadOk=false;
 static GridsSave gdSlotRam[8], gdLoadBuf; static bool gdLoadOk=false;
 static GridsSave gridsNow(){ GridsSave g{drm::gx, drm::gy, drm::gChaos, (uint8_t)drm::gEuclid, {drm::gLen[0], drm::gLen[1], drm::gLen[2]}}; return g; }   // ML-185 stages, their own key (mr_n)
-static inline const char* slotNs(){ return grooveMode ? "se02gb" : "se02v9"; }   // the groovebox keeps its own 8 slots
+static jnt::JState jtSlotRam[8], jtLoadBuf; static bool jtLoadOk=false;   // JIANT mode: tracks 4..6 (their own key, jt_n)
+static inline const char* slotNs(){ return jiantMode ? "se02jt" : grooveMode ? "se02gb" : "se02v9"; }   // the groovebox and JIANT keep their own 8 slots
 
 static void captureState(SavedState &s){
     s.energy_s=rawEnergy; s.rootNote_s=rootNote; s.bpm_s=internalBpm;
@@ -284,12 +286,13 @@ static void flashWriteSlot(int slot, const SavedState &s){
     snprintf(key,sizeof(key),"gd_%d",slot); prefs.putBytes(key,&gdSlotRam[slot],sizeof(gdSlotRam[slot]));
     if(grooveMode){ snprintf(key,sizeof(key),"gv_%d",slot); prefs.putBytes(key,&grvSlotRam[slot],sizeof(grv::GrvState));
                     snprintf(key,sizeof(key),"go_%d",slot); prefs.putChar(key,grvOctRam[slot]); }
+    if(jiantMode){ snprintf(key,sizeof(key),"jt_%d",slot); prefs.putBytes(key,&jtSlotRam[slot],sizeof(jnt::JState)); }
     prefs.end();
 }
 
 // Stopped: straight to flash. Playing: RAM now, flash at Stop (shown as "SAVED n*").
 static void saveSlot(int slot){
-    captureState(slotRam[slot]); grvSlotRam[slot]=grv::g; grvOctRam[slot]=grv::bOct; mlSlotRam[slot]=ml; gdSlotRam[slot]=gridsNow();
+    captureState(slotRam[slot]); grvSlotRam[slot]=grv::g; grvOctRam[slot]=grv::bOct; mlSlotRam[slot]=ml; gdSlotRam[slot]=gridsNow(); jtSlotRam[slot]=jnt::j;
     if(isPlaying || startPending) slotDirty |= (uint8_t)(1u<<slot);
     else { flashWriteSlot(slot, slotRam[slot]); slotDirty &= (uint8_t)~(1u<<slot); }
     saveFlash=true; saveTime=millis(); lastSaved=(int8_t)slot;
@@ -305,7 +308,7 @@ static void commitSaves(){
 
 // 0 ok, 1 empty, 2 saved by an older firmware (other size), 3 damaged
 static int readSlot(int slot, SavedState &s){
-    if(slotDirty & (1u<<slot)){ s=slotRam[slot]; grvLoadBuf=grvSlotRam[slot]; grvOctLoad=grvOctRam[slot]; mlLoadBuf=mlSlotRam[slot]; mlLoadOk=true; gdLoadBuf=gdSlotRam[slot]; gdLoadOk=true; return 0; }
+    if(slotDirty & (1u<<slot)){ s=slotRam[slot]; grvLoadBuf=grvSlotRam[slot]; grvOctLoad=grvOctRam[slot]; mlLoadBuf=mlSlotRam[slot]; mlLoadOk=true; gdLoadBuf=gdSlotRam[slot]; gdLoadOk=true; jtLoadBuf=jtSlotRam[slot]; jtLoadOk=true; return 0; }
     char key[12]; snprintf(key,sizeof(key),"se_%d",slot);
     int r=1;
     prefs.begin(slotNs(),true);
@@ -321,6 +324,10 @@ static int readSlot(int slot, SavedState &s){
             snprintf(key,sizeof(key),"gv_%d",slot);
             if(prefs.getBytesLength(key)!=sizeof(grv::GrvState) || prefs.getBytes(key,&grvLoadBuf,sizeof(grv::GrvState))!=sizeof(grv::GrvState)) r=2;
             snprintf(key,sizeof(key),"go_%d",slot); grvOctLoad=(int8_t)constrain((int)prefs.getChar(key,0),-2,2);
+        }
+        if(r==0 && jiantMode){
+            snprintf(key,sizeof(key),"jt_%d",slot);
+            jtLoadOk = prefs.getBytesLength(key)==sizeof(jnt::JState) && prefs.getBytes(key,&jtLoadBuf,sizeof(jnt::JState))==sizeof(jnt::JState);
         }
     }
     prefs.end();
@@ -350,6 +357,7 @@ static void applyState(const SavedState &s){
     if(grooveMode){                               // groovebox: SHRUB's voices, drums and bass from their seeds
         uint8_t w=grv::g.win; grv::g=grvLoadBuf; grv::g.win=w; grv::bOct=grvOctLoad;
         activeProfile=grv::PROF_SYN; drm::regen(); grv::syncProg(); grv::scene(); grv::lastSig=0; grv::undoOk=false;
+        if(jiantMode && jtLoadOk){ jnt::j=jtLoadBuf; for(int t=0;t<jnt::T_N;t++) jnt::j.oct[t]=(int8_t)constrain((int)jnt::j.oct[t],-2,2); jnt::render(); jnt::undoOk=false; }
     }
     if(engine==ENGINE_ML185){                     // ML-185: its raw pattern (older slots: the saved notes become it)
         if(mlLoadOk){ ml=mlLoadBuf; mlOk=true; mlRender(rootNote); } else mlFromPattern(rootNote);
@@ -390,6 +398,17 @@ static void manualCutService(){
     int e = rawEnergy, cs = -1, cb = -1;
     if((engine != ENGINE_DRUMS || grooveMode) && pCutoff() < CC_CACHE_SIZE)
         cs = shrubTarget() ? (int)cutClamp(cutAtEnergy(e, (float)max(12, (int)cutRule().enRange))) : e;   // by hand: at least an octave above the base too
+    if(jiantMode){                                  // JIANT: the window's track (DRM: every melodic track), CC102
+        if(manualReset || !armed){ manualReset = false; armed = true; lastE = e; lastH = energyHand; return; }
+        uint16_t h = energyHand;
+        if(h == lastH || e == lastE){ lastE = e; lastH = h; return; }
+        lastE = e; lastH = h;
+        int v = 25 + e * 95 / 127;                  // 0: 25 (nearly closed), 64: 73, 127: 120
+        int w = grv::g.win;
+        if(w == grv::W_DRM){ for(int t = 2; t <= 6; t++) jnt::cutByHand((uint8_t)t, v); }
+        else jnt::cutByHand(grv::WIN_TRACK[w], v);
+        return;
+    }
     if(grooveMode)
         cb = constrain(e >= 64 ? grv::tone().cut + e / 3 : grv::tone().cut + 21 - (64 - e) * 51 / 64, 0, 127);
     if(manualReset || !armed){ manualReset = false; armed = true; lastS = cs; lastB = cb; lastE = e; lastH = energyHand; return; }   // switching to manual sends nothing
@@ -402,11 +421,143 @@ static void manualCutService(){
     if(cb >= 0 && cb != lastB){ midiSend(grv::basBus(), (uint8_t)(0xB0 | grv::basCh()), 115, (uint8_t)cb, 3); grv::bcc[115] = (int16_t)cb; lastB = cb; }
 }
 
+// =============================================================================
+// ONE CLOCK TICK / ONE 16th — shared by our own clock (timer) and the recorder's
+// clock in REC (R): NoteOffs, rolls, ratchets, CCs; then the step and the next one.
+// =============================================================================
+static void tickWork(bool live){
+    // Gate timer: NoteOff after N ticks (before the next step fires)
+    if(gateLeft>0 && --gateLeft==0) noteOffCur();
+    if((engine==ENGINE_DRUMS || grooveMode) && drmIdx>=0 && drmTick<5) drm::tick(++drmTick, drmIdx);   // NoteOffs, rolls
+    poly::tick();                                           // chord NoteOffs
+    stepTick++;
+    if(ratN && curNote<0 && stepTick<6 && (stepTick % (6/ratN))==0){   // ML-185 ratchet: the next hit of the 16th
+        int n=ratNote; mNoteOn((uint8_t)n,ratVel); curNote=n; gateLeft=ratGate;
+        if(stepTick + 6/ratN >= 6) ratN=0;
+    }
+    if(grooveMode && stepTick<6) grv::tick(stepTick);         // bass NoteOffs and its CCs
+    if(jiantMode && stepTick<6) jnt::tick(stepTick, grv::uiStep);   // JIANT tracks 4..6: NoteOffs, 32nds, filters
+    if(isPolyEngine(engine)){ if(live && stepTick<6) polyMotion(globalStep, stepTick); }
+    else if(engine!=ENGINE_DRUMS){
+        if(stepTick>=4) ccQueueRun(5);                        // look-ahead CCs: ticks 4 and 5 (up to 10)
+        else if(live) shrubMotion(globalStep, stepTick);   // SHRUB movement: ticks 1..3
+    }
+}
+static void loadWork(){
+    // ── Queued slot: applied on the 4-bar line, old note released on its own channel ──
+    if(loadQueued>=0 && globalStep==0){
+        loadApplying=true;
+        if(loadQueued>=0){
+            int8_t sl=loadQueued, oldProf=activeProfile;
+            noteOffCur(); drm::allOff(); poly::allOff(); grv::allOff(); jnt::allOff(); drmIdx=-1;
+            applyState(loadBuf);
+            if(activeProfile!=oldProf) memset(ccCache,0xFF,sizeof(ccCache));
+            ccqLoaded=false;
+            prepareStep(0,currentBpm);   // step 0 from the loaded pattern
+            loadQueued=-1; loadDoneSlot=sl;
+        }
+        loadApplying=false;
+    }
+}
+static void stepWork(){
+    StepEvent ev;
+    portENTER_CRITICAL_SAFE(&timerMux);
+    memcpy(&ev,&nextEvent,sizeof(StepEvent));
+    portEXIT_CRITICAL_SAFE(&timerMux);
+
+    fireStep(ev);
+    if(recActive && recLeft>0) recLeft--;
+    stepTick=0;
+
+    globalStep=(globalStep+1)%64;
+    if(globalStep==0) dinRSReset();          // a fresh status byte every 4 bars
+    if(trigPhaseReset){
+        trigPhaseReset=false; globalStep=0;
+        portENTER_CRITICAL_SAFE(&timerMux);
+        tickCtr=0;
+        portEXIT_CRITICAL_SAFE(&timerMux);
+    }
+    if(rootShiftReq){
+        portENTER_CRITICAL_SAFE(&mux); int rq=rootShiftReq; rootShiftReq=0; portEXIT_CRITICAL_SAFE(&mux);
+        int want=constrain(rootNote+rq,24,84)-rootNote;
+        int got=want?transposePattern(want):0;
+        rootNote+=got;
+        if(got!=rq) rootLimit=true;
+    }
+    prepareStep(globalStep,currentBpm);
+    { StepEvent nx; portENTER_CRITICAL_SAFE(&timerMux); memcpy(&nx,&nextEvent,sizeof(nx)); portEXIT_CRITICAL_SAFE(&timerMux); ccQueueLoad(nx); }
+}
+
+// =============================================================================
+// REC (R): FOLLOW THE RECORDER'S CLOCK
+// Short R stops our clock and waits for the recorder (FM-1, a DAW, a sequencer) to send
+// MIDI clock and Start, on USB, DIN (TRS MIDI IN, if your breakout has one) or Bluetooth.
+// After Start, every clock that comes in is one of our ticks: 6 make a 16th. With COUNT-IN
+// the first 96 clocks (one bar: the recorder's count-in) only count; then REC_LEN bars play,
+// and after the last step's last tick everything goes quiet (and, if asked, Stop goes out).
+// Nothing drifts: there is no clock of ours, only theirs. Our own clock isn't sent meanwhile.
+// =============================================================================
+static uint32_t xLastUs = 0, xSumUs = 0; static uint8_t xSumN = 0;
+static void xQuiet(){ noteOffCur(); drm::allOff(); poly::allOff(); grv::allOff(); jnt::allOff(); drmIdx=-1; ratN=0; uiStepIdx=-1; mAllOff(); }
+static void xFinish(bool stopOut, uint8_t why){
+    xQuiet(); if(stopOut) mStop();
+    portENTER_CRITICAL_SAFE(&mux); isPlaying=false; portEXIT_CRITICAL_SAFE(&mux);
+    recActive=false; xRec=XR_OFF; xIdx=-1; xDone=why;
+    currentBpm=internalBpm; globalStep=0; stepTick=0; prepareStep(0,currentBpm);
+}
+static void xByte(uint8_t b){
+    if(xRec==XR_OFF) return;
+    if(b==0xFA || b==0xFB){                              // Start (or Continue): bar 1 begins with the next clock
+        if(xRec==XR_RUN){ xQuiet(); portENTER_CRITICAL_SAFE(&mux); isPlaying=false; portEXIT_CRITICAL_SAFE(&mux); }
+        globalStep=0; stepTick=0; dinRSReset(); ccqLoaded=false;
+        prepareStep(0,currentBpm);
+        recBars=REC_LEN[recLenIdx]; recLeft=recBars*16; recActive=false;
+        xIdx=-1; xLastUs=0; xSumUs=0; xSumN=0; xRec=XR_RUN;
+        return;
+    }
+    if(b==0xFC){ if(xRec==XR_RUN) xFinish(false, 2); return; }   // the recorder stopped: so do we
+    if(b!=0xF8 || xRec!=XR_RUN) return;
+    uint32_t now=micros();                               // the recorder's tempo, for the screen and the tails
+    if(xLastUs){ uint32_t d=now-xLastUs; if(d>1000 && d<250000){ xSumUs+=d; if(++xSumN>=24){ currentBpm=constrain((int)(2500000.0f/(xSumUs/24.0f)+0.5f),20,400); xSumUs=0; xSumN=0; } } }
+    xLastUs=now;
+    xIdx++;
+    int rel=xIdx-xCountTicks();
+    if(rel<0) return;                                    // the count-in bar
+    int total=recBars*96;
+    if(rel==0){                                          // bar 1, step 1
+        portENTER_CRITICAL_SAFE(&mux); isPlaying=true; portEXIT_CRITICAL_SAFE(&mux);
+        recActive=true; stepWork(); return;
+    }
+    tickWork(true);
+    if(rel>=total){ xFinish(recEndStop!=0, 1); return; }   // after the last step's last tick
+    if(rel%6==0){ loadWork(); stepWork(); }
+}
+static void xService(){
+    if(xCancelReq){ xCancelReq=false; if(xRec!=XR_OFF) xFinish(false, 0); }
+    if(xRecReq && !stopPending && !startPending){        // armed: our clock is already stopped
+        xRecReq=false;
+        portENTER_CRITICAL_SAFE(&timerMux); allowClock=false; tickCtr=0; stepPending=false; portEXIT_CRITICAL_SAFE(&timerMux);
+        clkStop();
+        while(MIDI_SERIAL.available()>0) MIDI_SERIAL.read();    // nothing stale
+        xinT=xinH; usbmidi::readRT([](uint8_t){});
+        xIdx=-1; xRec=XR_WAIT;
+    }
+    if(xRec==XR_OFF){                                    // not following: what comes in is dropped
+        while(MIDI_SERIAL.available()>0) MIDI_SERIAL.read();
+        xinT=xinH; usbmidi::readRT([](uint8_t){});
+        return;
+    }
+    while(xinT!=xinH){ uint8_t b=xinBuf[xinT]; xinT=(uint8_t)((xinT+1)&63); xByte(b); }
+    for(int k=0;k<64 && MIDI_SERIAL.available()>0;k++){ int b=MIDI_SERIAL.read(); if(b>=0xF8) xByte((uint8_t)b); }
+    usbmidi::readRT([](uint8_t b){ xByte(b); });
+}
+
 static void MidiTaskFn(void* param) {
     clkInit(internalBpm);                   // here, so the timer interrupt is on core 0 with this task
     prepareStep(0,currentBpm);
 
     while(true){
+        xService();                                      // REC (R): the recorder's clock, if we follow it
         // Drum kit levels/knobs: a couple of messages per pass, never blocking the clock
         if(engine==ENGINE_DRUMS || grooveMode) drm::serviceKit(2);
         if(engine!=ENGINE_DRUMS) poly::sceneService(2);   // SHRUB scene: a couple of CCs per pass
@@ -436,7 +587,8 @@ static void MidiTaskFn(void* param) {
             int pc=pcPending; pcPending=-1;
             int sp=-1; for(int i=0;i<NUM_PROFILES;i++) if(PROFILES[i].flags & PF_SHRUB){ sp=i; break; }
             if(sp>=0){
-                midiSend(fm1Bus(), (uint8_t)(0xC0 | ((PROFILES[sp].ch-1)&0x0F)), (uint8_t)pc, 0, 2);
+                uint8_t pch = jiantMode ? grv::WIN_TRACK[grv::g.win] : PROFILES[sp].ch;   // JIANT: the window's track
+                midiSend(fm1Bus(), (uint8_t)(0xC0 | ((pch-1)&0x0F)), (uint8_t)pc, 0, 2);
                 memset(ccCache,0xFF,sizeof(ccCache)); ccqLoaded=false;   // the new preset has its own knobs: ours go again
                 if(grooveMode) grv::resetCC();
                 if(engine!=ENGINE_DRUMS) shrubScene();
@@ -444,13 +596,20 @@ static void MidiTaskFn(void* param) {
         }
 
         // ── STOP (before START: Space twice before this task ran = stop, then a clean start) ──
+        // ── Settings > MIDI: a new channel. What sounds stops on the old one, CCs go out again. ──
+        if(chReqSyn >= 0 || chReqDrm >= 0){
+            noteOffCur(); drm::allOff(); poly::allOff(); ratN=0;
+            if(chReqSyn >= 0){ mAllOff(); chSyn = (uint8_t)chReqSyn; chReqSyn = -1; memset(ccCache,0xFF,sizeof(ccCache)); ccqLoaded=false; if(!isMuteCC && engine!=ENGINE_DRUMS) shrubScene(); }
+            if(chReqDrm >= 0){ drm::cc(123, 0); chDrm = (uint8_t)chReqDrm; chReqDrm = -1; drm::kitPos = 0; drm::kitPending = true; }
+        }
+
         if(stopPending){
             stopPending=false;
             portENTER_CRITICAL_SAFE(&timerMux);
             allowClock=false;
             portEXIT_CRITICAL_SAFE(&timerMux);
             clkStop();
-            noteOffCur(); drm::allOff(); poly::allOff(); grv::allOff(); drmIdx=-1; ratN=0;
+            noteOffCur(); drm::allOff(); poly::allOff(); grv::allOff(); jnt::allOff(); drmIdx=-1; ratN=0;
             uiStepIdx=-1;
             mAllOff(); mStop();
         }
@@ -495,21 +654,7 @@ static void MidiTaskFn(void* param) {
         if(nTicks>0){
             for(uint32_t t=0;t<nTicks;t++){
                 if(allowClock && isPlaying){ jitClock(); mClock(); }
-                // Gate timer: NoteOff after N ticks (before the next step fires)
-                if(gateLeft>0 && --gateLeft==0) noteOffCur();
-                if((engine==ENGINE_DRUMS || grooveMode) && drmIdx>=0 && drmTick<5) drm::tick(++drmTick, drmIdx);   // NoteOffs, rolls
-                poly::tick();                                           // chord NoteOffs
-                stepTick++;
-                if(ratN && curNote<0 && stepTick<6 && (stepTick % (6/ratN))==0){   // ML-185 ratchet: the next hit of the 16th
-                    int n=ratNote; mNoteOn((uint8_t)n,ratVel); curNote=n; gateLeft=ratGate;
-                    if(stepTick + 6/ratN >= 6) ratN=0;
-                }
-                if(grooveMode && stepTick<6) grv::tick(stepTick);         // bass NoteOffs and its CCs
-                if(isPolyEngine(engine)){ if(allowClock && isPlaying && stepTick<6) polyMotion(globalStep, stepTick); }
-                else if(engine!=ENGINE_DRUMS){
-                    if(stepTick>=4) ccQueueRun(5);                        // look-ahead CCs: ticks 4 and 5 (up to 10)
-                    else if(allowClock && isPlaying) shrubMotion(globalStep, stepTick);   // SHRUB movement: ticks 1..3
-                }
+                tickWork(allowClock && isPlaying);
             }
 
             if(stepPending){
@@ -523,63 +668,25 @@ static void MidiTaskFn(void* param) {
                     recActive=false; recDone=true;
                     portENTER_CRITICAL_SAFE(&timerMux); allowClock=false; portEXIT_CRITICAL_SAFE(&timerMux);
                     clkStop();
-                    noteOffCur(); drm::allOff(); poly::allOff(); grv::allOff(); drmIdx=-1; uiStepIdx=-1;
+                    noteOffCur(); drm::allOff(); poly::allOff(); grv::allOff(); jnt::allOff(); drmIdx=-1; uiStepIdx=-1;
                     mAllOff(); mStop();
                     portENTER_CRITICAL_SAFE(&mux); isPlaying=false; portEXIT_CRITICAL_SAFE(&mux);
                     continue;
                 }
-                // ── Queued slot: applied on the 4-bar line, old note released on its own channel ──
-                if(loadQueued>=0 && globalStep==0){
-                    loadApplying=true;
-                    if(loadQueued>=0){
-                        int8_t sl=loadQueued, oldProf=activeProfile;
-                        noteOffCur(); drm::allOff(); poly::allOff(); grv::allOff(); drmIdx=-1;
-                        applyState(loadBuf);
-                        if(activeProfile!=oldProf) memset(ccCache,0xFF,sizeof(ccCache));
-                        ccqLoaded=false;
-                        prepareStep(0,currentBpm);   // step 0 from the loaded pattern
-                        loadQueued=-1; loadDoneSlot=sl;
-                    }
-                    loadApplying=false;
-                }
+                loadWork();
                 // ── REC armed while playing: at the 4-bar line send Stop, then a fresh Start ──
                 if(recArm && globalStep==0){
                     recBars=recArm; recLeft=recArm*16; recActive=true; recArm=0;
                     portENTER_CRITICAL_SAFE(&timerMux); allowClock=false; portEXIT_CRITICAL_SAFE(&timerMux);
                     clkStop();
-                    noteOffCur(); drm::allOff(); poly::allOff(); grv::allOff(); drmIdx=-1;
+                    noteOffCur(); drm::allOff(); poly::allOff(); grv::allOff(); jnt::allOff(); drmIdx=-1;
                     mAllOff(); mStop();
                     delayMicroseconds(2000);           // let the receiver see Stop before Start
                     startPending=true;                 // golden start on the next pass, step 0 = take bar 1
                     continue;
                 }
 
-                StepEvent ev;
-                portENTER_CRITICAL_SAFE(&timerMux);
-                memcpy(&ev,&nextEvent,sizeof(StepEvent));
-                portEXIT_CRITICAL_SAFE(&timerMux);
-
-                fireStep(ev);
-                if(recActive && recLeft>0) recLeft--;
-                stepTick=0;
-
-                globalStep=(globalStep+1)%64;
-                if(globalStep==0) dinRSReset();          // a fresh status byte every 4 bars
-                if(trigPhaseReset){
-                    trigPhaseReset=false; globalStep=0;
-                    portENTER_CRITICAL_SAFE(&timerMux);
-                    tickCtr=0;
-                    portEXIT_CRITICAL_SAFE(&timerMux);
-                }
-                if(rootShiftReq){
-                    portENTER_CRITICAL_SAFE(&mux); int rq=rootShiftReq; rootShiftReq=0; portEXIT_CRITICAL_SAFE(&mux);
-                    int want=constrain(rootNote+rq,24,84)-rootNote;
-                    int got=want?transposePattern(want):0;
-                    rootNote+=got;
-                    if(got!=rq) rootLimit=true;
-                }
-                prepareStep(globalStep,currentBpm);
-                { StepEvent nx; portENTER_CRITICAL_SAFE(&timerMux); memcpy(&nx,&nextEvent,sizeof(nx)); portEXIT_CRITICAL_SAFE(&timerMux); ccQueueLoad(nx); }
+                stepWork();
             }
         }
     }
@@ -658,12 +765,12 @@ static bool bootUsbAsked=false;   // 2 pressed in a build without USB-MIDI
 
 static void drawBoot(uint8_t sel, int countdown){
     sprite.fillSprite(C_BLK);
-    ui::header("BOOT", "SE-02 BRAIN v20", currentBpm, false);
+    ui::header("BOOT", "SE-02 BRAIN v26", currentBpm, false);
     ui::text(DISP_W/2, 22, "MODE", 1, ui::FG, MC_DATUM);
-    const char* title[3] = {"DIN", "USB", "GRV"};
-    const char* sub[3]   = {"ALL SYNTHS", USBMIDI_AVAILABLE ? "FM-1 + DIN" : USBMIDI_WHY, "SHRUB BOX"};
-    for(int i = 0; i < 3; i++){
-        int x = 4 + i * 79, y = 32, w = 74, h = 46;
+    const char* title[4] = {"DIN", "USB", "GRV", "JNT"};
+    const char* sub[4]   = {"ALL", USBMIDI_AVAILABLE ? "FM-1" : "NO USB", "SHRUB", "JIANT"};
+    for(int i = 0; i < 4; i++){
+        int x = 3 + i * 59, y = 32, w = 55, h = 46;
         bool on = (sel == i);
         if(on) sprite.fillRect(x, y, w, h, ui::FG); else sprite.drawRect(x, y, w, h, ui::FG);
         uint16_t c = on ? ui::BG : ui::FG;
@@ -676,6 +783,8 @@ static void drawBoot(uint8_t sel, int countdown){
     // where things go in the selected mode
     if(!USBMIDI_AVAILABLE && bootUsbAsked){
         ui::text(DISP_W/2, 83, "USB-MIDI IS NOT IN THIS BUILD", 1, ui::FG, TC_DATUM);
+    } else if(sel == 3){
+        ui::text(DISP_W/2, 83, USBMIDI_AVAILABLE ? "JIANT FM: 6 TRACKS CH1-6 ON USB" : "JIANT FM: 6 TRACKS CH1-6 ON DIN", 1, ui::FG, TC_DATUM);
     } else if(sel == 2){
         ui::text(DISP_W/2, 83, USBMIDI_AVAILABLE ? "SYNTH+303+DRUMS ON USB" : "SYNTH+303+DRUMS ON DIN", 1, ui::FG, TC_DATUM);
     } else if(sel == OUT_USB){
@@ -685,17 +794,17 @@ static void drawBoot(uint8_t sel, int countdown){
     }
     char r[12] = "";
     if(countdown > 0) snprintf(r, sizeof(r), "AUTO %d", countdown);
-    ui::info("1/2/3 SELECT  ENTER START", r[0] ? r : nullptr);
+    ui::info("1-4 SELECT  ENTER START", r[0] ? r : nullptr);
     present();
 }
 
-// 0 DIN, 1 USB+DIN, 2 GROOVEBOX (SHRUB; on USB when the build has it, else DIN)
+// 0 DIN, 1 USB+DIN, 2 GROOVEBOX (SHRUB), 3 JIANT FM (both on USB when the build has it, else DIN)
 static uint8_t bootMenu(){
     // Keys are read like in loop() (physical keys, press edges), not with isChange():
     // the ADV keyboard chip delivers one event per update, and a press could be missed.
     Preferences p;
     p.begin("se02cfg", true); uint8_t sel = p.getUChar("out", OUT_DIN); p.end();
-    if(sel > 2 || (sel == OUT_USB && !USBMIDI_AVAILABLE)) sel = OUT_DIN;
+    if(sel > 3 || (sel == OUT_USB && !USBMIDI_AVAILABLE)) sel = OUT_DIN;
     uint8_t first = sel;
     uint32_t t0 = millis(), lastDraw = 0;
     bool touched = false;
@@ -708,11 +817,12 @@ static uint8_t bootMenu(){
         if(inp.pressed('1')){ sel = OUT_DIN; touched = true; }
         if(inp.pressed('2')){ touched = true; if(USBMIDI_AVAILABLE) sel = OUT_USB; else bootUsbAsked = true; }
         if(inp.pressed('3')){ sel = 2; touched = true; }
+        if(inp.pressed('4')){ sel = 3; touched = true; }
         for(int dir = -1; dir <= 1; dir += 2){
             if(!(dir < 0 ? (inp.pressed(BTN_LEFT) || inp.pressed(BTN_UP)) : (inp.pressed(BTN_RIGHT) || inp.pressed(BTN_DOWN)))) continue;
             touched = true;
-            int n = ((int)sel + 3 + dir) % 3;
-            if(n == OUT_USB && !USBMIDI_AVAILABLE){ bootUsbAsked = true; n = (n + 3 + dir) % 3; }
+            int n = ((int)sel + 4 + dir) % 4;
+            if(n == OUT_USB && !USBMIDI_AVAILABLE){ bootUsbAsked = true; n = (n + 4 + dir) % 4; }
             sel = (uint8_t)n;
         }
         if(inp.pressed((char)KEY_ENTER) || inp.pressed(' ')) break;
@@ -748,7 +858,10 @@ void setup(){
     // Screen orientation: stored (Fn+O flips it 180 degrees). Library versions differ in the
     // panel's rotation offset, so landscape is checked, and the choice is kept in flash.
     { Preferences p; p.begin("se02cfg", true); scrRot = p.getUChar("rot", 1); lfoSync = p.getUChar("lsy", 0) != 0;
-      ledMode = p.getUChar("led", LED_ON) ? LED_ON : LED_OFF; shrubPreset = constrain((int)p.getUChar("pst", 0), 0, 127); briLvl = constrain((int)p.getUChar("bri", 2), 0, BRI_N-1); p.end(); }
+      ledMode = p.getUChar("led", LED_ON) ? LED_ON : LED_OFF; shrubPreset = constrain((int)p.getUChar("pst", 0), 0, 127); briLvl = constrain((int)p.getUChar("bri", 2), 0, BRI_N-1);
+      chSyn = (uint8_t)constrain((int)p.getUChar("mch", 0), 0, 16); chDrm = (uint8_t)constrain((int)p.getUChar("dch", 0), 0, 16);
+      recLenIdx = (uint8_t)constrain((int)p.getUChar("rln", 0), 0, 2); recCountIn = p.getUChar("rci", 1) ? 1 : 0; recEndStop = p.getUChar("rst", 0) ? 1 : 0;
+      dimIdx = (uint8_t)constrain((int)p.getUChar("dim", 1), 0, 4); dimToIdx = (uint8_t)constrain((int)p.getUChar("dto", 1), 0, 2); p.end(); }
     if(scrRot != 1 && scrRot != 3) scrRot = 1;
     M5Cardputer.Display.setRotation(scrRot);
     if(M5Cardputer.Display.width() < M5Cardputer.Display.height()){            // came out portrait: the other axis
@@ -760,7 +873,8 @@ void setup(){
 
     // ── MIDI output chosen at boot (USB stack can only start now) ──
     uint8_t mode = bootMenu();
-    grooveMode = (mode == 2);
+    grooveMode = (mode == 2 || mode == 3);
+    jiantMode  = (mode == 3);
     outMode = (mode == OUT_USB || (grooveMode && USBMIDI_AVAILABLE)) ? OUT_USB : OUT_DIN;
     if(outMode == OUT_USB){ usbmidi::begin(); usbOut = usbmidi::send; }
     ble::begin();                                       // Bluetooth MIDI: radio only if it was left ON
@@ -806,6 +920,8 @@ static void batteryPoll(uint32_t now){
     if(hn < 3){ batPct = hist[(hp + 2) % 3]; return; }
     int a = hist[0], b = hist[1], c = hist[2];
     batPct = (int8_t)max(min(a, b), min(max(a, b), c));   // median of three
+    static uint32_t lastMin = 0;                     // one reading a minute for the trend (Settings > Energy saving)
+    if(!lastMin || now - lastMin >= 60000){ lastMin = now; batMin[batMinP] = batPct; batMinP = (uint8_t)((batMinP + 1) % 16); if(batMinN < 16) batMinN++; }
 }
 
 // Backlight: dims after 30 s without a key, any key brings it back (the key still works).
@@ -813,8 +929,8 @@ static constexpr uint8_t  BL_DIM=12;
 static constexpr uint32_t BL_IDLE_MS=30000;
 static void backlight(uint32_t now, bool key){
     if(key){ lastKeyMs=now; blDim=false; }
-    else if(!blDim && now-lastKeyMs>BL_IDLE_MS) blDim=true;
-    uint8_t want = blDim ? BL_DIM : blFull;
+    else if(!blDim && DIM_MS[dimIdx] && now-lastKeyMs>DIM_MS[dimIdx]) blDim=true;
+    uint8_t want = blDim ? DIM_TO[dimToIdx] : blFull;
     if(ledShowing) want = 255;       // the LED's power is the backlight pin: it needs it steadily high
     static int cur = -1;
     if(want != cur){ cur = want; M5Cardputer.Display.setBrightness(want); }
@@ -825,7 +941,6 @@ static void backlight(uint32_t now, bool key){
 // The music keeps playing; the other keys wait until the menu is closed (GO again).
 // =============================================================================
 
-static bool bleMenu=false; static int bleSel=0;
 static bool uiForce=false;
 // SHRUB preset window (P): Left / Right one preset, Up / Down ten; sent 250 ms after the
 // last move (scrolling doesn't spam SHRUB with loads), Enter sends now, P closes.
@@ -839,37 +954,90 @@ static void presetKeys(uint32_t now){
     if(d){ shrubPreset=((shrubPreset+d)%128+128)%128; pcDue=true; pcMoveT=now; }
     if(inp.pressed((char)KEY_ENTER) || (pcDue && now-pcMoveT>=250)){ pcPending=(int16_t)shrubPreset; pcDue=false; cfgDirty=true; uiFlash("SENT"); }
 }     // redraw the main screen on the next frame (after the BT menu)
-static constexpr int MENU_FIXED=6;   // BLUETOOTH SCAN ROUTE DISCONNECT LED BRIGHTNESS, then the devices
+static constexpr int MENU_FIXED=4;   // BT page: BLUETOOTH SCAN ROUTE DISCONNECT, then the devices
 static int bleRows(){ return MENU_FIXED + ble::devN; }
 static void setBright(int lvl){
     briLvl=constrain(lvl,0,BRI_N-1); blFull=BRI[briLvl]; blDim=false; cfgDirty=true;   // backlight() applies it
 }
-static void bleMenuKeys(uint32_t now){
-    int n=bleRows();
-    if(inp.repeat(BTN_UP,  &inp.rUp,now,300,90)) bleSel=(bleSel+n-1)%n;
-    if(inp.repeat(BTN_DOWN,&inp.rDn,now,300,90)) bleSel=(bleSel+1)%n;
-    if(bleSel==5){                                   // brightness: Left / Right, Enter steps round
-        if(inp.repeat(BTN_LEFT, &inp.rLt,now,300,120)) setBright(briLvl-1);
-        if(inp.repeat(BTN_RIGHT,&inp.rRt,now,300,120)) setBright(briLvl+1);
-        if(inp.pressed((char)KEY_ENTER)) setBright((briLvl+1)%BRI_N);
-        return;
-    }
-    if(bleSel==4){
-        int d = inp.pressed(BTN_LEFT) ? -1 : ((inp.pressed((char)KEY_ENTER) || inp.pressed(BTN_RIGHT)) ? 1 : 0);
-        if(d){ ledMode=(uint8_t)((ledMode+LED_MODES+d)%LED_MODES); cfgDirty=true; if(ledMode!=LED_OFF) ledTestUntil=now+600; }
-        return;
-    }
+
+// =============================================================================
+// SETTINGS (BtnGO): BLUETOOTH, MIDI, ENERGY SAVING (MIDI MAPPING to come).
+// Up / Down move, Enter or Right opens a page, Esc (`) or Del goes back, GO closes.
+// Left / Right change a value. The music keeps playing; the other keys wait.
+// =============================================================================
+static constexpr int ROOT_ROWS=4, MIDI_ROWS=2, POWER_ROWS=4;
+static int setRows(){
+    switch(setPage){ case SP_BT: return bleRows(); case SP_MIDI: return MIDI_ROWS; case SP_POWER: return POWER_ROWS; case SP_MAP: return 1; default: return ROOT_ROWS; }
+}
+// Channel value: 0 ORIGINAL, 1..16
+static void chStep(bool drum, int d){
+    if(grooveMode){ uiFlash(jiantMode ? "JIANT: FIXED CH" : "GROOVEBOX: FIXED CH"); return; }
+    int cur = drum ? (chReqDrm >= 0 ? chReqDrm : chDrm) : (chReqSyn >= 0 ? chReqSyn : chSyn);
+    int nx = (cur + d + 17) % 17;
+    if(drum) chReqDrm = (int8_t)nx; else chReqSyn = (int8_t)nx;   // the MIDI task switches (notes off first)
+    cfgDirty = true;
+}
+static void btPageKeys(uint32_t now){
     if(!inp.pressed((char)KEY_ENTER)) return;
     bool ok=true;
-    if(!ble::available() && bleSel<4 && bleSel!=2){ uiFlash("NEEDS NimBLE"); return; }
-    switch(bleSel){
+    if(!ble::available() && setSel<4 && setSel!=2){ uiFlash("NEEDS NimBLE"); return; }
+    switch(setSel){
         case 0: ok=ble::ask(ble::enabled ? ble::R_OFF : ble::R_ON); break;
         case 1: ok=ble::ask(ble::R_SCAN); break;
         case 2: ok=ble::ask(ble::R_ROUTE); break;
         case 3: ok=ble::ask(bleLink ? ble::R_DISCONNECT : ble::R_FORGET); break;
-        default: ok=ble::ask(ble::R_CONNECT, bleSel-MENU_FIXED); break;
+        default: ok=ble::ask(ble::R_CONNECT, setSel-MENU_FIXED); break;
     }
     if(!ok) uiFlash("BUSY");
+}
+static void settingsKeys(uint32_t now){
+    int n=setRows();
+    if(n<1) n=1;
+    if(inp.repeat(BTN_UP,  &inp.rUp,now,300,90)) setSel=(setSel+n-1)%n;
+    if(inp.repeat(BTN_DOWN,&inp.rDn,now,300,90)) setSel=(setSel+1)%n;
+    if(setSel>=n) setSel=n-1;
+    bool back = inp.pressed('`') || inp.pressed((char)KEY_BACKSPACE);
+    if(setPage==SP_ROOT){
+        if(back){ setMenu=false; uiForce=true; presentInvalidate(); return; }
+        if(inp.pressed((char)KEY_ENTER) || inp.pressed(BTN_RIGHT)){
+            static const uint8_t P[ROOT_ROWS]={SP_BT, SP_MIDI, SP_POWER, SP_MAP};
+            setPage=P[setSel]; setSel=0; presentInvalidate();
+        }
+        return;
+    }
+    if(back){                                        // back to the root, on the page's own row
+        static const uint8_t R[5]={0,0,1,2,3};
+        int row=R[setPage]; setPage=SP_ROOT; setSel=row; presentInvalidate(); return;
+    }
+    int lr = inp.repeat(BTN_LEFT,&inp.rLt,now,300,120) ? -1 : inp.repeat(BTN_RIGHT,&inp.rRt,now,300,120) ? 1 : 0;
+    bool ent = inp.pressed((char)KEY_ENTER);
+    switch(setPage){
+        case SP_BT: btPageKeys(now); break;
+        case SP_MIDI:
+            if(lr) chStep(setSel==1, lr);
+            else if(ent) chStep(setSel==1, 1);
+            break;
+        case SP_POWER:
+            if(setSel==0){ if(lr) setBright(briLvl+lr); else if(ent) setBright((briLvl+1)%BRI_N); }
+            else if(setSel==1){ if(lr||ent){ ledMode=(uint8_t)((ledMode+LED_MODES+(lr?lr:1))%LED_MODES); cfgDirty=true; if(ledMode!=LED_OFF) ledTestUntil=now+600; } }
+            else if(setSel==2){ if(lr||ent){ dimIdx=(uint8_t)((dimIdx+5+(lr?lr:1))%5); cfgDirty=true; } }
+            else if(setSel==3){ if(lr||ent){ dimToIdx=(uint8_t)((dimToIdx+3+(lr?lr:1))%3); cfgDirty=true; } }
+            break;
+        default: break;
+    }
+}
+
+// =============================================================================
+// MANUAL (Esc = the ` key): the page of the current engine or window. Up / Down
+// scroll, Esc (or Del) closes. The music keeps playing.
+// =============================================================================
+static void manualKeys(uint32_t now){
+    int n=manLines(nullptr);
+    int maxTop = n > MAN_ROWS ? n - MAN_ROWS : 0;
+    if(inp.repeat(BTN_UP,  &inp.rUp,now,300,70)) manTop=max(0,manTop-1);
+    if(inp.repeat(BTN_DOWN,&inp.rDn,now,300,70)) manTop=min(maxTop,manTop+1);
+    if(inp.repeat(BTN_LEFT, &inp.rLt,now,300,120)) manTop=max(0,manTop-MAN_ROWS);
+    if(inp.repeat(BTN_RIGHT,&inp.rRt,now,300,120)) manTop=min(maxTop,manTop+MAN_ROWS);
 }
 
 // =============================================================================
@@ -879,25 +1047,72 @@ static void bleMenuKeys(uint32_t now){
 // =============================================================================
 
 static bool vLongDone=false;
+static bool rLong=false;   // R held into the REC window: its release does nothing
 static bool grooveUiChanged(){
     if(!grooveMode) return false;
     static uint32_t last=0;
     uint32_t h=grv::g.win | (grv::mute[0]<<2) | (grv::mute[1]<<3) | (grv::mute[2]<<4) | ((uint32_t)grv::g.arch<<5) | ((uint32_t)grv::g.km<<8)
               | ((uint32_t)drm::genre<<11) | ((uint32_t)drm::complexity<<16) | ((uint32_t)curScale<<24);
-    bool ch = (h!=last) || grv::bassChanged;
-    last=h; grv::bassChanged=false;
+    if(jiantMode){ for(int k=0;k<jnt::T_N;k++) h = h*31u + jnt::j.z[k]*7u + jnt::j.x[k]*3u + jnt::j.c[k] + (uint32_t)(jnt::j.oct[k]+2)*131u + grv::mute[3+k]*977u; }
+    bool ch = (h!=last) || grv::bassChanged || jnt::changed;
+    last=h; grv::bassChanged=false; jnt::changed=false;
     return ch;
+}
+// JIANT tracks 4..6 (CHD / ARP / ACD windows): V new, F vary, Z / X / C the part's settings,
+// Left / Right its octave, Up / Down energy, B undo
+static void jiantWinKeys(uint32_t now){
+    using namespace jnt;
+    char m[20];
+    int t = grv::g.win - grv::W_CHD;
+    if(inp.released('v') && !vLongDone){ tNew[t]=true; snprintf(m,sizeof m,"NEW %s",TNAME[t]); uiFlash(m); }
+    if(inp.pressed('f')){ tVary[t]=true; uiFlash("VARY"); }
+    if(inp.pressed('b')){ if(undoOk){ tUndo=true; uiFlash("UNDO"); } else uiFlash("NO UNDO"); }
+    const char* nm=nullptr;
+    if(inp.pressed('z')){
+        j.z[t]=(uint8_t)((j.z[t]+1)%(t==T_CHD?CR_N:t==T_ARP?AD_N:3));
+        nm = t==T_CHD ? CR_NAMES[j.z[t]] : t==T_ARP ? AD_NAMES[j.z[t]] : DENS[j.z[t]];
+    }
+    if(inp.pressed('x')){
+        j.x[t]=(uint8_t)((j.x[t]+1)%(t==T_CHD?CV_N:t==T_ARP?AR_N:3));
+        if(t==T_ACD){ snprintf(m,sizeof m,"SLIDE %s",LMH[j.x[t]]); nm=m; } else nm = t==T_CHD ? CV_NAMES[j.x[t]] : AR_NAMES[j.x[t]];
+    }
+    if(inp.pressed('c')){
+        j.c[t]=(uint8_t)((j.c[t]+1)%3);
+        if(t==T_CHD){ snprintf(m,sizeof m,"GATE %s",CG_NAMES[j.c[t]]); nm=m; }
+        else if(t==T_ARP) nm=RG_NAMES[j.c[t]];
+        else { snprintf(m,sizeof m,"ACCENT %s",LMH[j.c[t]]); nm=m; }
+    }
+    if(nm){ tRender=true; uiFlash(nm); }
+    if(inp.repeat(BTN_UP,  &inp.rUp,now,250,40)){ rawEnergy=constrain(rawEnergy+(tiltOn?0:2),0,127); energyHand++; grv::tDrmRegen=true; }
+    if(inp.repeat(BTN_DOWN,&inp.rDn,now,250,40)){ rawEnergy=constrain(rawEnergy-(tiltOn?0:2),0,127); energyHand++; grv::tDrmRegen=true; }
+    for(int dir=-1; dir<=1; dir+=2){
+        bool hit = (dir<0) ? inp.repeat(BTN_LEFT,&inp.rLt,now,300,80) : inp.repeat(BTN_RIGHT,&inp.rRt,now,300,80);
+        if(!hit) continue;
+        int o=constrain((int)j.oct[t]+dir,-2,2);
+        if(o==j.oct[t]) uiFlash("LIMIT",C_ORG); else { j.oct[t]=(int8_t)o; snprintf(m,sizeof m,"%s OCT %+d",TNAME[t],o); uiFlash(m); changed=true; }
+    }
 }
 static void grooveKeys(uint32_t now){
     using namespace grv;
     char m[20];
-    if(inp.pressed((char)KEY_TAB)){ g.win=(uint8_t)((g.win+1)%W_N); static const char* const L[W_N]={"BASS","SYNTH","DRUMS"}; uiFlash(L[g.win]); }
-    static const char MK[W_N]={'a','s','d'};
-    for(int w=0;w<W_N;w++) if(inp.pressed(MK[w])){ mute[w]=!mute[w]; snprintf(m,sizeof m,"%s %s",WIN_NAMES[w],mute[w]?"MUTE":"ON"); uiFlash(m); }
-
+    static const char* const L[W_N]={"BASS","SYNTH","DRUMS","CHORDS","ARP","ACID"};
+    if(inp.pressed((char)KEY_TAB)){
+        if(jiantMode){ int t=WIN_TRACK[g.win]%6+1; g.win=TRACK_WIN[t]; snprintf(m,sizeof m,"T%d %s",t,L[g.win]); uiFlash(m); }   // T1..T6
+        else { g.win=(uint8_t)((g.win+1)%3); uiFlash(L[g.win]); }
+    }
+    if(jiantMode){                                   // JIANT: 1..6 mute tracks T1..T6
+        for(int t=1;t<=6;t++) if(inp.pressed((char)('0'+t))){
+            int w=TRACK_WIN[t]; bool mu=!mute[w]; mute[w]=mu; if(w>=W_CHD) jnt::mute[w-W_CHD]=mu;
+            snprintf(m,sizeof m,"T%d %s",t,mu?"MUTE":"ON"); uiFlash(m);
+        }
+    } else {
+        static const char MK[3]={'a','s','d'};
+        for(int w=0;w<3;w++) if(inp.pressed(MK[w])){ mute[w]=!mute[w]; snprintf(m,sizeof m,"%s %s",WIN_NAMES[w],mute[w]?"MUTE":"ON"); uiFlash(m); }
+    }
     // V: the window's part, held: everything (in the drum style)
     if(inp.pressed('v')) vLongDone=false;
     if(!vLongDone && inp.heldFor('v',now)>=450){ vLongDone=true; tNewAll=true; uiFlash("NEW ALL"); }
+    if(g.win>=W_CHD){ jiantWinKeys(now); return; }   // JIANT tracks 4..6: their own keys
     if(inp.released('v') && !vLongDone){
         if(g.win==W_SYN) tNewSyn=true; else if(g.win==W_BAS) tNewBas=true; else tNewDrm=true;
         snprintf(m,sizeof m,"NEW %s",WIN_NAMES[g.win]); uiFlash(m);
@@ -912,6 +1127,10 @@ static void grooveKeys(uint32_t now){
     if(inp.pressed('z')){
         if(g.win==W_DRM){ tStyleDir=1; tStyle=true; uiFlash(drm::GENRES[(drm::genre+1)%drm::GENRE_N].name); }
         else if(g.win==W_BAS){ g.arch=(uint8_t)((g.arch+1)%4); uiFlash(ARCH[archNow()].name); scene(); }
+        else if(jiantMode){                          // T3: Melody, ML-185, Turing
+            int k=0; for(int i=0;i<3;i++) if(JPARTS[i]==engine) k=i;
+            int nx=JPARTS[(k+1)%3]; tPartEng=(int8_t)nx; uiFlash(ENG_LONG[nx]);
+        }
         else {
             int k=0; for(int i=0;i<4;i++) if(PARTS[i]==engine) k=i;
             int nx=PARTS[(k+1)%4]; tPartEng=(int8_t)nx; uiFlash(ENG_LONG[nx]);
@@ -925,6 +1144,9 @@ static void grooveKeys(uint32_t now){
     }
     if(inp.pressed('x')){
         if(g.win==W_BAS){ g.km=(uint8_t)((g.km+1)%KM_N); snprintf(m,sizeof m,"KICK %s",KM_NAMES[g.km]); uiFlash(m); }
+        else if(g.win==W_SYN && jiantMode){          // T3: the lead's own main setting
+            if(engine==ENGINE_ML185) engParam(EP_185MODE); else if(engine==ENGINE_TURING) engParam(EP_TRANGE); else uiFlash("-");
+        }
         else if(g.win==W_SYN){
             switch(engine){
                 case ENGINE_STABS: stb.colour=(uint8_t)((stb.colour+1)%4); trigRescale=true; uiFlash(STB_COLOURS[stb.colour]); break;
@@ -1077,13 +1299,46 @@ void loop(){
     tiltPoll(now);
     ledService(now);
 
-    // ── BtnGO: the Bluetooth menu ──
-    if(goKey){ bleMenu=!bleMenu; bleSel=0; presentInvalidate(); if(!bleMenu) uiForce=true; }
-    if(bleMenu){
-        bleMenuKeys(now);
+    // ── BtnGO: settings ──
+    if(goKey){ setMenu=!setMenu; setPage=SP_ROOT; setSel=0; manOpen=false; presentInvalidate(); if(!setMenu) uiForce=true; }
+    if(setMenu){
+        settingsKeys(now);
         if(!isPlaying && !startPending){ patLock(); processPatternTriggers(false); patUnlock(); }
         commitSaves();
-        renderBle(bleSel);
+        if(setMenu) renderSettings();
+        return;
+    }
+
+    // ── REC window (hold R): Up / Down a row, Left / Right or Enter its value, R / Esc / Enter on nothing closes ──
+    if(recMenu){
+        if(inp.repeat(BTN_UP,  &inp.rUp,now,300,120)) recSel=(recSel+2)%3;
+        if(inp.repeat(BTN_DOWN,&inp.rDn,now,300,120)) recSel=(recSel+1)%3;
+        int d = inp.pressed(BTN_LEFT) ? -1 : (inp.pressed(BTN_RIGHT) || inp.pressed((char)KEY_ENTER)) ? 1 : 0;
+        if(d){
+            if(recSel==0) recLenIdx=(uint8_t)((recLenIdx+3+d)%3);
+            else if(recSel==1) recCountIn=!recCountIn;
+            else recEndStop=!recEndStop;
+            cfgDirty=true;
+        }
+        if(inp.pressed('`') || inp.pressed((char)KEY_BACKSPACE) || (inp.pressed('r') && !inp.modFn)){
+            recMenu=false; rLong=true; presentInvalidate(); uiForce=true; return;   // this R's release does nothing
+        }
+        if(recMenu){
+            if(!isPlaying && !startPending){ patLock(); processPatternTriggers(false); patUnlock(); }
+            commitSaves();
+            renderRecMenu();
+            return;
+        }
+    }
+
+    // ── Esc (`): the manual of this engine / window ──
+    if(inp.pressed('`') && !inp.modFn){ manOpen=!manOpen; manTop=0; presentInvalidate(); if(!manOpen) uiForce=true; }
+    else if(manOpen && inp.pressed((char)KEY_BACKSPACE)){ manOpen=false; presentInvalidate(); uiForce=true; }
+    if(manOpen){
+        manualKeys(now);
+        if(!isPlaying && !startPending){ patLock(); processPatternTriggers(false); patUnlock(); }
+        commitSaves();
+        renderManual();
         return;
     }
 
@@ -1123,23 +1378,26 @@ void loop(){
         }
     }
 
-    // ── R: record a 4-bar loop into the next sequencer, Shift+R: 8 bars, R again: cancel ──
-    if(!fn && !ct && inp.pressed('r')){
-        uint8_t bars = sh ? 8 : 4;
-        if(recActive || recArm){
-            recArm=0; recActive=false; uiFlash("REC OFF");
-        } else if(isPlaying){
-            recArm=bars; uiFlash(sh ? "REC 8 ARMED" : "REC 4 ARMED");
-        } else {
-            recBars=bars; recLeft=bars*16; recActive=true; recArm=0;
-            clkStop();
-            portENTER_CRITICAL_SAFE(&timerMux); allowClock=false; tickCtr=0; stepPending=false; portEXIT_CRITICAL_SAFE(&timerMux);
-            portENTER_CRITICAL_SAFE(&mux); isPlaying=true; portEXIT_CRITICAL_SAFE(&mux);
-            globalStep=0; startPending=true;
-            uiFlash(sh ? "REC 8 BARS" : "REC 4 BARS");
+    // ── R: REC. Short: follow the recorder (stop, wait for its clock + Start); again: cancel.
+    //    Held 0.6 s: the REC window (length, count-in, the end). ──
+    if(!fn && !ct){
+        if(inp.pressed('r')) rLong=false;
+        if(!rLong && inp.heldFor('r',now)>=600){ rLong=true; recMenu=true; recSel=0; presentInvalidate(); }
+        if(inp.released('r') && !rLong){
+            if(xRec!=XR_OFF || xRecReq){ xRecReq=false; xCancelReq=true; uiFlash("REC OFF"); }
+            else {
+                if(isPlaying){                               // our own playback stops first
+                    portENTER_CRITICAL_SAFE(&mux); isPlaying=false; portEXIT_CRITICAL_SAFE(&mux);
+                    portENTER_CRITICAL_SAFE(&timerMux); allowClock=false; portEXIT_CRITICAL_SAFE(&timerMux);
+                    clkStop(); stopPending=true;
+                }
+                recArm=0; recActive=false; xRecReq=true;
+                char m[20]; snprintf(m,sizeof m,"REC %d WAIT",REC_LEN[recLenIdx]); uiFlash(m);
+            }
         }
     }
     if(recDone){ recDone=false; uiFlash("REC DONE"); }
+    if(xDone){ uiFlash(xDone==2 ? "REC STOPPED" : "REC DONE"); xDone=0; }
     if(loadDoneSlot>=0){ char m[14]; snprintf(m,sizeof m,"LOADED %d",loadDoneSlot+1); loadDoneSlot=-1; uiFlash(m); }
     if(rootLimit){ rootLimit=false; uiFlash("LIMIT",C_ORG); }
     if(loadQueued>=0 && !isPlaying && !startPending && !loadApplying){   // stopped before the phrase line
@@ -1148,7 +1406,10 @@ void loop(){
     }
     commitSaves();
     if(rotDirty && !isPlaying && !startPending){ Preferences p; p.begin("se02cfg", false); p.putUChar("rot", scrRot); p.end(); rotDirty=false; }
-    if(cfgDirty && !isPlaying && !startPending){ Preferences p; p.begin("se02cfg", false); p.putUChar("led", ledMode); p.putUChar("pst", (uint8_t)shrubPreset); p.putUChar("bri", (uint8_t)briLvl); p.end(); cfgDirty=false; }
+    if(cfgDirty && !isPlaying && !startPending){ Preferences p; p.begin("se02cfg", false); p.putUChar("led", ledMode); p.putUChar("pst", (uint8_t)shrubPreset); p.putUChar("bri", (uint8_t)briLvl);
+        p.putUChar("mch", (uint8_t)(chReqSyn >= 0 ? chReqSyn : chSyn)); p.putUChar("dch", (uint8_t)(chReqDrm >= 0 ? chReqDrm : chDrm));
+        p.putUChar("rln", recLenIdx); p.putUChar("rci", recCountIn); p.putUChar("rst", recEndStop);
+        p.putUChar("dim", dimIdx); p.putUChar("dto", dimToIdx); p.end(); cfgDirty=false; }
     if(lfoDirty && !isPlaying && !startPending){ Preferences p; p.begin("se02cfg", false); p.putUChar("lsy", lfoSync ? 1 : 0); p.end(); lfoDirty=false; }
 
     // ── 1..9 engines, 0 drums ──
@@ -1181,7 +1442,8 @@ void loop(){
 
     if(plain){
         // ── Space: play / stop (Golden Sync) ──
-        if(inp.pressed(' ')){
+        if(inp.pressed(' ') && (xRec!=XR_OFF || xRecReq)){ xRecReq=false; xCancelReq=true; uiFlash("REC OFF"); }
+        else if(inp.pressed(' ')){
             portENTER_CRITICAL_SAFE(&mux);
             isPlaying=!isPlaying; bool p=isPlaying;
             portEXIT_CRITICAL_SAFE(&mux);
@@ -1229,6 +1491,7 @@ void loop(){
         if(!grooveMode && inp.pressed((char)KEY_TAB) && pitched){
             int cur=(profilePending>=0)?profilePending:activeProfile;
             int nx=(cur+1)%NUM_PROFILES;
+            while(PROFILES[nx].flags & PF_JIANT) nx=(nx+1)%NUM_PROFILES;   // JIANT's tracks: JIANT mode only
             profilePending=(int8_t)nx;
             uiFlash(PROFILES[nx].name);
         }
