@@ -526,15 +526,15 @@ static int padSparkles(int en){ int n = 0; for(int k = 0; k < poly::evN; k++) if
 
 // ── SHRUB scenes (CC, value) ──
 struct CcPair { uint8_t cc, v; };
-static const CcPair SCENE_PAD[4][18] = {
-  { {73,40},{75,80},{78,100},{72,85}, {71,30},{80,64},{28,20},{29,30},{79,40},{27,0},  {91,55},{106,80},{107,75},{93,30},{94,70},{105,75},{76,30},{92,0} },   // DUB
-  { {73,72},{75,90},{78,110},{72,110},{71,15},{80,64},{28,40},{29,45},{79,70},{27,10}, {91,90},{106,120},{107,110},{93,60},{94,30},{105,50},{76,20},{92,0} },  // AIR
-  { {73,55},{75,85},{78,105},{72,95}, {71,45},{80,64},{28,25},{29,15},{79,90},{27,26}, {91,70},{106,100},{107,100},{93,10},{94,40},{105,60},{76,12},{92,8} },  // DARK
-  { {73,20},{75,70},{78,80},{72,90},  {71,25},{80,64},{28,10},{29,60},{79,30},{27,0},  {91,75},{106,90},{107,85},{93,80},{94,50},{105,55},{76,45},{92,0} },   // GLASS
+static const CcPair SCENE_PAD[4][21] = {
+  { {73,40},{75,80},{78,100},{72,85}, {71,30},{80,64},{28,20},{29,30},{79,40},{27,0},  {91,55},{106,80},{107,75},{93,30},{94,70},{105,75},{76,30},{92,0},{95,0},{102,0},{110,0} },   // DUB
+  { {73,72},{75,90},{78,110},{72,110},{71,15},{80,64},{28,40},{29,45},{79,70},{27,10}, {91,90},{106,120},{107,110},{93,60},{94,30},{105,50},{76,20},{92,0},{95,0},{102,0},{110,0} },  // AIR
+  { {73,55},{75,85},{78,105},{72,95}, {71,45},{80,64},{28,25},{29,15},{79,90},{27,26}, {91,70},{106,100},{107,100},{93,10},{94,40},{105,60},{76,12},{92,8},{95,0},{102,0},{110,0} },  // DARK
+  { {73,20},{75,70},{78,80},{72,90},  {71,25},{80,64},{28,10},{29,60},{79,30},{27,0},  {91,75},{106,90},{107,85},{93,80},{94,50},{105,55},{76,45},{92,0},{95,0},{102,0},{110,0} },   // GLASS
 };
-static const CcPair SCENE_STAB[18] = {
+static const CcPair SCENE_STAB[21] = {
     {73,0},{75,32},{78,0},{72,40}, {71,35},{80,90},{28,12},{29,20},{79,40},{27,0},
-    {91,60},{106,85},{107,80},{93,20},{94,85},{105,82},{76,30},{92,0}
+    {91,30},{106,60},{107,55},{93,0},{94,55},{105,62},{76,30},{92,0},{95,0},{102,0},{110,0}
 };
 
 // ── SHRUB scenes for the single-line engines (synth voice, SHRB profile) ──
@@ -544,33 +544,28 @@ static const CcPair SCENE_STAB[18] = {
 // 106/107 REVERB SIZE/DECAY, 108/109/110 FX FILTER CUT/RES/MIX.
 // Left out on purpose: the CCs the SHRB profile already sends every step (74 cutoff, 71 res,
 // 82/81/83 ENV2, 80 ENV2 amount, 70 drive, 5 glide), so the scene and the energy never fight.
-// Values chosen from the parameter names, not by ear on the unit: adjust to taste.
-static const CcPair SC_MEL[] = {   // plucked lead: short body, a little detune, delay and room
-    {73,0},{75,58},{78,70},{72,45},{26,20},{27,0},{28,18},{29,22},{79,40},{22,20},{23,30},
-    {91,40},{106,70},{107,60},{93,25},{94,45},{105,50},{92,0},{95,0},{102,0},{103,40},{110,0}};
-static const CcPair SC_BAS[] = {   // synth bass: sub, dry, compressed, a touch of drive
-    {73,0},{75,55},{78,95},{72,18},{26,95},{27,0},{28,0},{29,6},{79,55},{22,10},{23,10},
-    {91,0},{93,0},{94,0},{92,25},{104,50},{95,0},{102,0},{103,70},{110,0}};
-static const CcPair SC_185[] = {   // classic sequencer line: phaser, some delay
-    {73,0},{75,45},{78,40},{72,35},{26,40},{27,6},{28,10},{29,14},{79,35},{22,40},{23,25},
-    {91,30},{106,60},{107,55},{93,15},{94,35},{105,45},{92,0},{95,30},{102,0},{103,45},{110,0}};
-static const CcPair SC_ACD[] = {   // 303 on the synth voice: no sub, raw saw, distortion, short delay
-    {73,0},{75,70},{78,95},{72,15},{26,0},{27,0},{28,0},{29,0},{79,10},{22,0},{23,0},
-    {91,12},{106,50},{107,40},{93,0},{94,28},{105,42},{92,45},{104,70},{95,0},{102,0},{103,50},{110,0}};
-static const CcPair SC_ELC[] = {   // electro: short and dry, warped wave, phaser
-    {73,0},{75,35},{78,0},{72,12},{26,70},{27,0},{28,0},{29,10},{79,30},{22,60},{23,20},
-    {91,8},{106,40},{107,30},{93,0},{94,18},{105,30},{92,15},{104,40},{95,35},{102,0},{103,60},{110,0}};
-static const CcPair SC_TUR[] = {   // evolving line: wide, long tails (the register moves the wavetable)
-    {73,4},{75,55},{78,60},{72,55},{26,25},{27,4},{28,14},{29,20},{79,45},{22,50},{23,50},
-    {91,45},{106,85},{107,75},{93,30},{94,50},{105,58},{92,0},{95,15},{102,0},{103,35},{110,0}};
-static const CcPair SC_ARP[] = {   // arpeggio: short notes into delay and reverb, FX filter swept
-    {73,0},{75,38},{78,25},{72,42},{26,15},{27,0},{28,20},{29,28},{79,55},{22,30},{23,30},
-    {91,45},{106,80},{107,70},{93,35},{94,55},{105,55},{92,0},{95,0},{102,10},{103,40},{109,35},{110,60}};
+// Every scene sets the same full list (from BASE), so a Pad scene never leaves reverb,
+// chorus, LFO or noise behind. Kept dry on purpose: only Pad is an ambient sound.
+static const CcPair SC_ELC[] = {{73,0},{75,35},{78,0},{72,10},{26,65},{27,0},{28,0},{29,4},{79,25},{22,45},{23,15},{76,30},{91,0},{106,45},{107,35},{93,0},{94,8},{105,20},{92,8},{104,25},{95,18},{102,0},{103,55},{108,127},{109,0},{110,0}};
+static const CcPair SC_TUR[] = {{73,0},{75,55},{78,55},{72,40},{26,25},{27,3},{28,5},{29,8},{79,35},{22,35},{23,35},{76,30},{91,16},{106,50},{107,40},{93,0},{94,16},{105,30},{92,0},{104,0},{95,8},{102,0},{103,40},{108,127},{109,0},{110,0}};
+static const CcPair SC_ARP[] = {{73,0},{75,38},{78,45},{72,32},{26,15},{27,0},{28,5},{29,8},{79,40},{22,25},{23,25},{76,30},{91,14},{106,50},{107,40},{93,0},{94,22},{105,32},{92,0},{104,0},{95,0},{102,0},{103,40},{108,127},{109,25},{110,35}};   // (78: sustain level = (CC/127)^2)
 static uint32_t elSeed = 1;                // new wavetable places for Electro on every V
-// The 303 bass voice (S303 profile): BASS WAVE 89 (saw / square), BASS ACC 119 (accent amount)
-static const CcPair S3_ACD[] = {{89,0},{119,100}};
+// The 303 bass voice (S303 profile): Electro sets BASS WAVE 89 (square) and BASS ACC 119
 static const CcPair S3_ELC[] = {{89,127},{119,70}};
-static const CcPair S3_BAS[] = {{89,0},{119,60}};
+// Melody, Bass, ML-185 and Acid keep the SHRUB preset as it is: only cutoff, resonance and
+// the tail (worked out from the pattern and the BPM). After an engine that set a scene,
+// these undo what a scene leaves behind that would smear a line: slow attack, FX tails.
+static const CcPair SC_LINE[] = {{73,0},{75,64},{78,100},{91,0},{93,0},{94,0},{95,0},{102,0},{110,0},{27,0},{92,0}};
+static const CcPair S3_LINE[] = {{89,0},{119,64}};
+static bool sceneTouched = false, scene303Touched = false;
+// Envelope times worked out from the BPM (Sequencer.h envUpdate): up to 3 CCs, sent one a
+// step in turn (the cache drops repeats). Line engines: the tail only (ENV1 RELEASE 72, or
+// the 303's BASS DCY 118). Scene engines on SHRB: attack 73, decay 75, release 72 and
+// LFO1 RATE 76 (a period of whole bars).
+static volatile uint8_t envCC[4] = {CC_NONE, CC_NONE, CC_NONE, CC_NONE}, envVal[4] = {0, 0, 0, 0}, envN = 0;
+static inline bool lineEngine(){ return engine == ENGINE_MELODY || engine == ENGINE_BASS || engine == ENGINE_ML185 || engine == ENGINE_ACID; }
+static inline bool envEngine(){ return engine == ENGINE_STABS || engine == ENGINE_PAD || engine == ENGINE_ARP || engine == ENGINE_ELECTRO || engine == ENGINE_TURING; }
+static inline void envSend(int step){ if(envN && !isMuteCC){ int k = step % envN; if(envCC[k] < 128) mCC(envCC[k], envVal[k]); } }
 #define SC_N(a) (int)(sizeof(a) / sizeof((a)[0]))
 
 namespace poly {
@@ -580,7 +575,11 @@ static void sceneLoad(const CcPair* q, int n){ sceneQ = q; sceneN = n; scenePos 
 static void sceneService(int budget){
     if(!sceneQ) return;
     if(isMuteCC || activeProfile != sceneProf){ sceneQ = nullptr; return; }   // never sent to another synth
-    while(budget-- > 0 && scenePos < sceneN){ mCC(sceneQ[scenePos].cc, sceneQ[scenePos].v); scenePos++; }
+    while(budget > 0 && scenePos < sceneN){
+        uint8_t c = sceneQ[scenePos].cc, v = sceneQ[scenePos].v; scenePos++;
+        if(envEngine() && (c == 72 || c == 73 || c == 75 || c == 76)) continue;   // times and LFO rate come from the BPM (envUpdate)
+        mCC(c, v); budget--;
+    }
     if(scenePos >= sceneN) sceneQ = nullptr;
 }
 } // namespace poly
@@ -592,79 +591,114 @@ static inline bool shrub303(){ return (PROFILES[activeProfile].flags & PF_S303) 
 // voice). Sent on V, engine change, Tab to SHRUB, Z/E re-render, load and undo; a couple of
 // CCs per pass of the MIDI task, and the CC cache drops values that are already there.
 static void shrubScene(){
+    tailUpdate(currentBpm);
     if(shrub303()){
-        switch(engine){
-            case ENGINE_ACID:    poly::sceneLoad(S3_ACD, SC_N(S3_ACD)); break;
-            case ENGINE_ELECTRO: poly::sceneLoad(S3_ELC, SC_N(S3_ELC)); break;
-            case ENGINE_BASS:    poly::sceneLoad(S3_BAS, SC_N(S3_BAS)); break;
-            default: break;
-        }
+        if(engine == ENGINE_ELECTRO){ poly::sceneLoad(S3_ELC, SC_N(S3_ELC)); scene303Touched = true; }
+        else if(lineEngine() && scene303Touched){ poly::sceneLoad(S3_LINE, SC_N(S3_LINE)); scene303Touched = false; }
         return;
     }
     if(!shrubTarget()) return;
     switch(engine){
-        case ENGINE_PAD:     poly::sceneLoad(SCENE_PAD[pad.scene % 4], 18); break;
-        case ENGINE_STABS:   poly::sceneLoad(SCENE_STAB, 18); break;
-        case ENGINE_MELODY:  poly::sceneLoad(SC_MEL, SC_N(SC_MEL)); break;
-        case ENGINE_BASS:    poly::sceneLoad(SC_BAS, SC_N(SC_BAS)); break;
-        case ENGINE_ML185:   poly::sceneLoad(SC_185, SC_N(SC_185)); break;
-        case ENGINE_ACID:    poly::sceneLoad(SC_ACD, SC_N(SC_ACD)); break;
-        case ENGINE_ELECTRO: poly::sceneLoad(SC_ELC, SC_N(SC_ELC)); break;
-        case ENGINE_TURING:  poly::sceneLoad(SC_TUR, SC_N(SC_TUR)); break;
-        case ENGINE_ARP:     poly::sceneLoad(SC_ARP, SC_N(SC_ARP)); break;
-        default: break;
+        case ENGINE_PAD:     poly::sceneLoad(SCENE_PAD[pad.scene % 4], 21); sceneTouched = true; break;
+        case ENGINE_STABS:   poly::sceneLoad(SCENE_STAB, 21); sceneTouched = true; break;
+        case ENGINE_ELECTRO: poly::sceneLoad(SC_ELC, SC_N(SC_ELC)); sceneTouched = true; break;
+        case ENGINE_TURING:  poly::sceneLoad(SC_TUR, SC_N(SC_TUR)); sceneTouched = true; break;
+        case ENGINE_ARP:     poly::sceneLoad(SC_ARP, SC_N(SC_ARP)); sceneTouched = true; break;
+        default:
+            if(lineEngine() && sceneTouched){ poly::sceneLoad(SC_LINE, SC_N(SC_LINE)); sceneTouched = false; }
+            break;
     }
 }
 static inline void polyScene(){ shrubScene(); }
 
-// Movement for the single-line engines on SHRUB, ticks 1..3 of each step (the step's own
-// CCs go out on ticks 4..5): one CC a tick at most, the cache drops repeats.
-//   Melody  WT POS A drifts over the phrase, deeper with energy
-//   Bass    SUB level and distortion drive follow energy
-//   ML-185  WT POS B drifts against the phrase
-//   Acid    distortion drive and delay mix rise with energy
+// Movement on SHRUB, ticks 1..3 of each step (the step's own CCs go out on ticks 4..5):
+// one CC a tick at most, the cache drops repeats.
+//   Melody, Bass, ML-185, Acid: only the tail (cutoff and resonance come with each step)
 //   Electro WT POS A jumps to a new place each bar (stable per pattern)
 //   Turing  WT POS A/B read from the register, so each mutation also changes the tone
 //   Arp     the FX filter sweeps once a phrase, wider with energy
-//   303 voice (S303): the accent amount follows energy
+//   303 voice (S303), Electro: the accent amount follows energy
 static void shrubMotion(int step, int tick){
     if(isMuteCC || tick < 1 || tick > 3) return;
     int en = energy;
+    if(tick == 3) envSend(step);                       // envelope times (BPM), one CC a step
+    if(lineEngine()) return;
     if(shrub303()){
-        if(tick == 2 && (engine == ENGINE_ACID || engine == ENGINE_ELECTRO || engine == ENGINE_BASS))
-            mCC(119, (uint8_t)constrain(40 + en / 2, 0, 127));
+        if(tick == 2 && engine == ENGINE_ELECTRO) mCC(119, (uint8_t)constrain(40 + en / 2, 0, 127));
         return;
     }
     if(!shrubTarget()) return;
     float ph = (float)(step * 6 + tick) / 384.0f;
     float tri = fabsf(fmodf(ph + 0.25f, 1.0f) * 2.0f - 1.0f);            // 0..1..0 over the phrase
     switch(engine){
-        case ENGINE_MELODY:
-            if(tick == 1) mCC(20, (uint8_t)constrain(30 + (int)((20 + en / 3) * tri), 0, 127));
-            break;
-        case ENGINE_BASS:
-            if(tick == 1) mCC(26, (uint8_t)constrain(110 - en / 4, 0, 127));
-            else if(tick == 2) mCC(104, (uint8_t)constrain(30 + en / 2, 0, 127));
-            break;
-        case ENGINE_ML185:
-            if(tick == 1) mCC(21, (uint8_t)constrain(90 - (int)((20 + en / 3) * tri), 0, 127));
-            break;
-        case ENGINE_ACID:
-            if(tick == 1) mCC(104, (uint8_t)constrain(45 + en / 2, 0, 127));
-            else if(tick == 2) mCC(94, (uint8_t)constrain(10 + en / 4, 0, 127));
-            break;
         case ENGINE_ELECTRO:
-            if(tick == 1) mCC(20, (uint8_t)(20 + hpct(elSeed * 977u + 13u, step / 16, 21) * 80 / 100));
+            if(tick == 1) mCC(20, (uint8_t)(35 + hpct(elSeed * 977u + 13u, step / 16, 21) * 30 / 100));
             break;
         case ENGINE_TURING:
-            if(tick == 1) mCC(20, (uint8_t)(10 + ((tm.reg >> 8) & 0xFF) * 100 / 255));
-            else if(tick == 2) mCC(21, (uint8_t)(10 + (tm.reg & 0xFF) * 100 / 255));
+            if(tick == 1) mCC(20, (uint8_t)(35 + ((tm.reg >> 8) & 0xFF) * 35 / 255));
+            else if(tick == 2) mCC(21, (uint8_t)(35 + (tm.reg & 0xFF) * 35 / 255));
             break;
         case ENGINE_ARP:
-            if(tick == 1) mCC(108, (uint8_t)constrain(55 + (int)((15 + en / 3) * (tri * 2.0f - 1.0f)), 0, 127));
+            if(tick == 1) mCC(108, (uint8_t)constrain(80 + (int)((8 + en / 8) * (tri * 2.0f - 1.0f)), 0, 127));
             break;
         default: break;
     }
+}
+
+// ── SHRUB filter cutoff (measured on the unit): f = 8 Hz * 2761.75^(CC/127), so one CC step
+// is ~1.08 semitones. The cutoff sits on a harmonic of the part's register: the median
+// note of the pattern (or the chords) times the engine's harmonic, so a bass, a lead and a
+// pad are equally "open" for what they play. Energy and accents move it in semitones
+// around that base: from energy 64 up by the engine's range below; from 64 down to 0 it
+// closes all the way to just under the part's fundamental (0.7 x the median note, at
+// least 40 Hz), so energy 0 is a really closed filter, not the base minus a few semitones.
+// Only for the SHRB synth voice; other synths keep their own values.
+//   engine   harmonic  energy +-  accent     engine   harmonic  energy +-  accent
+//   Bass        6         6        +4       Electro      6         7        +7
+//   Acid        4         9       +12       Turing       8         7         0
+//   ML-185      8         7        +4       Arp          8         6        +3
+//   Melody     10         7        +3       Stabs        4    phrase sweep 5..13
+//   Pad  DUB 4, AIR 10, DARK 3, GLASS 12, phrase sweep 3..9
+// Kept between 40 Hz and 9 kHz.
+static const float CUT_LOG = 7.92361f;                          // ln(22094 / 8)
+static const float CC_PER_SEMI = 127.0f / (12.0f * CUT_LOG / 0.693147f);   // ~0.926
+static inline float hzToCutCC(float hz){ return 127.0f * logf(hz / 8.0f) / CUT_LOG; }
+static inline float cutCCtoHz(float cc){ return 8.0f * expf(cc / 127.0f * CUT_LOG); }
+static volatile float cutBaseCC = 70;                            // set from the pattern (envUpdate)
+static volatile float cutLowCC  = 30;                            // energy 0: just under the fundamental
+struct CutRule { float harm; int8_t enRange, acc; };
+static CutRule cutRule(){
+    switch(engine){
+        case ENGINE_BASS:    return {6, 6, 4};
+        case ENGINE_ACID:    return {4, 9, 12};
+        case ENGINE_ML185:   return {8, 7, 4};
+        case ENGINE_MELODY:  return {10, 7, 3};
+        case ENGINE_ELECTRO: return {6, 7, 7};
+        case ENGINE_TURING:  return {8, 7, 0};
+        case ENGINE_ARP:     return {8, 6, 3};
+        case ENGINE_STABS:   return {4, 0, 0};
+        case ENGINE_PAD: { static const float H[4] = {4, 10, 3, 12}; return {H[pad.scene % 4], 0, 0}; }
+        default:             return {6, 6, 0};
+    }
+}
+static inline uint8_t cutClamp(float cc){ return (uint8_t)constrain((int)lroundf(cc), (int)hzToCutCC(40), (int)hzToCutCC(9000)); }
+// The base from a typical note of the part (MIDI note number)
+static void cutSetBase(int note){
+    float f0 = 440.0f * powf(2.0f, (float)(note - 69) / 12.0f);
+    float base = hzToCutCC(constrain(f0 * cutRule().harm, 150.0f, 6000.0f));
+    float low  = hzToCutCC(constrain(f0 * 0.7f, 40.0f, 400.0f));
+    if(low > base - 12.0f) low = base - 12.0f;                   // at least ~13 semitones to close
+    cutLowCC = low; cutBaseCC = base;
+}
+// Energy -> cutoff CC: 0 = closed (cutLowCC), 64 = the base, 127 = base + up semitones
+static inline float cutAtEnergy(int en, float up){
+    if(en >= 64) return cutBaseCC + (float)(en - 64) / 63.0f * up * CC_PER_SEMI;
+    return cutLowCC + (cutBaseCC - cutLowCC) * (float)en / 64.0f;
+}
+// A single-line engine's cutoff for one step on SHRB
+static inline uint8_t shrubCutCC(bool accent){
+    CutRule r = cutRule();
+    return cutClamp(cutAtEnergy(energy, (float)r.enRange) + (accent ? (float)r.acc * CC_PER_SEMI : 0.0f));
 }
 
 // Slow movement, one CC a tick at most (the cache drops repeats).
@@ -675,7 +709,11 @@ static void polyMotion(int step, int tick){
     float ph = (float)(step * 6 + tick) / 384.0f;               // 0..1 over the 4 bars
     int en = energy;
     int cut;
-    if(engine == ENGINE_PAD){
+    if(shrubTarget()){                                  // SHRUB: around the chords' harmonic, in semitones
+        float depth = engine == ENGINE_PAD ? 3.0f + en / 20.0f : 5.0f + en / 16.0f;
+        float sw = engine == ENGINE_PAD ? sinf(6.2831853f * ph) : sinf(6.2831853f * ph - 1.5707963f);
+        cut = cutClamp(cutAtEnergy(en, 4.0f) + depth * sw * CC_PER_SEMI);
+    } else if(engine == ENGINE_PAD){
         int base = PAD_CUT[pad.scene % 4] + (en - 64) / 5;
         int depth = 5 + en / 9;
         cut = base + (int)(depth * sinf(6.2831853f * ph));
@@ -686,6 +724,7 @@ static void polyMotion(int step, int tick){
     }
     cut = constrain(cut, 8, 120);
     poly::lastCut = (uint8_t)cut;
+    if(tick == 5){ envSend(step); return; }            // envelope times (BPM), one CC a step
     if(tick & 1){
         if(engine == ENGINE_PAD && shrubTarget()){
             float tri = fabsf(fmodf(ph + 0.25f, 1.0f) * 2.0f - 1.0f);   // 0..1..0 over the phrase

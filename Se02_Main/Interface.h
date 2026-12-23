@@ -11,6 +11,7 @@
 #include "Sequencer.h"     // melEng for the Melody view
 #include "UiKit.h"
 #include "UsbMidi.h"
+#include "BleMidi.h"
 
 // ─────────────────────────────────────────────────────────────────
 // PRESENT: send only what changed. The whole frame is 64.8 KB, about 13 ms on the
@@ -71,6 +72,7 @@ static bool recLabel(char* b, size_t n){
 
 // "SHRB CH4 USB" when that synth is on USB; "USB?" while no USB host is connected
 static const char* busTag(bool onUsb){
+    if(onUsb && bleLink) return bleRoute ? " BLE+" : " BLE";
     if(!onUsb || outMode != OUT_USB) return "";
     return usbmidi::mounted() ? " USB" : " USB?";
 }
@@ -85,7 +87,7 @@ static void synthLabel(char* out, size_t n, int prof){
 
 static void renderSeq(){
     char syn[24]; synthLabel(syn, sizeof(syn), activeProfile);
-    ui::header(ENG_NAMES[engine], syn, currentBpm, isPlaying, isMuteAll, isMuteCC);
+    ui::header(ENG_NAMES[engine], syn, currentBpm, isPlaying, isMuteAll, !isMuteCC);
 
     // ── Row 0: shared parameters ──
     char root[12]; snprintf(root, sizeof(root), "%s%d", NOTE_NAMES[rootNote%12], rootNote/12-1);
@@ -95,8 +97,8 @@ static void renderSeq(){
     else if(engine==ENGINE_PAD)     ui::value(1, 0, "SCENE", PAD_SCENES[pad.scene % 4]);
     else if(engine==ENGINE_STABS)   ui::value(1, 0, "COLOR", STB_COLOURS[stb.colour % 4]);
     else                            ui::value(1, 0, "SCALE", SC_NAMES[curScale]);
-    ui::knob(2, 0, "ENRG", energy);
-    ui::knob(3, 0, "CUT",  isPolyEngine(engine) ? poly::lastCut : timbre.cutoff);
+    ui::knob(2, 0, tiltOn ? "TILT" : "ENRG", energy);
+    ui::knob(3, 0, "CUT",  (isPolyEngine(engine) || shrubTarget()) ? poly::lastCut : timbre.cutoff);
 
     char b1[12], b2[12], b3[12], infoL[40], infoR[16]; infoR[0]=0;
 
@@ -216,27 +218,30 @@ static void renderSeq(){
         else snprintf(infoL, sizeof(infoL), "%s", pr);
         if(!recActive && !recArm && loadQueued<0 && !slotDirty && latencyComp==0) ui::pages(4, page);
     }
-    else { // ML-185
-        int np=0,nr=0,ns=0,nk=0;
-        for(int i=0;i<PAT_LEN;i++){
-            switch(pattern[i].stage){case ST_PLAY:np++;break;case ST_REST:nr++;break;case ST_SLIDE:ns++;break;default:nk++;}
-        }
-        snprintf(b1, sizeof(b1), "%d", np); snprintf(b2, sizeof(b2), "%d", ns); snprintf(b3, sizeof(b3), "%d", nk);
-        ui::value(0, 1, "MODE", ml185_legacy ? "RAW" : "SCL");
-        ui::value(1, 1, "PLAY", b1);
-        ui::value(2, 1, "SLIDE", b2);
-        ui::value(3, 1, "SKIP", b3);
-        for(int i=0;i<PAT_LEN;i++){
+    else { // ML-185 (3st): 8 stages, the current page of the rendered pass
+        int cur  = (isPlaying && uiStepIdx >= 0) ? uiStepIdx : -1;
+        int page = cur >= 0 ? (cur & 63) / 16 : 0;
+        int stg  = cur >= 0 ? (mlFlag[cur & 63] >> 4) + 1 : 0;
+        char ln[10]; if(ml.lenFree) snprintf(ln, sizeof ln, "FREE%d", mlLen); else snprintf(ln, sizeof ln, "16");
+        auto md = [](const MlStage &g, char *o, size_t n){
+            if(g.mode == MM_I) snprintf(o, n, "%dI", g.cnt); else if(g.mode == MM_II) snprintf(o, n, "%dM%d", g.cnt, g.div);
+            else if(g.mode == MM_HOLD) snprintf(o, n, "%dH", g.cnt); else snprintf(o, n, "%d-", g.cnt); };
+        char oc[6]; snprintf(oc, sizeof oc, ml.oct ? "%+d" : "0", (int)ml.oct);
+        ui::value(0, 1, "MODE", M185_NAMES[ml185Mode % M185_N]);
+        ui::value(1, 1, "LEN", ln);
+        ui::value(2, 1, "OCT", oc);
+        if(stg){ char gb[8]; md(ml.st[stg-1], gb, sizeof gb); ui::value(3, 1, "STAGE", gb); }
+        else ui::value(3, 1, ml.fx ? "FX" : "STAGE", ml.fx ? MF_NAMES[ml.fx] : "-");
+        for(int i=0;i<16;i++){
+            int k = page * 16 + i;
+            const Step &s = mlPat[k];
             ui::StepLook lk = ui::ST_EMPTY;
-            switch(pattern[i].stage){
-                case ST_PLAY:  lk = ui::ST_TRIG; break;
-                case ST_SLIDE: lk = ui::ST_TRIG_ALT; break;
-                case ST_SKIP:  lk = ui::ST_X; break;
-                default:       lk = ui::ST_EMPTY; break;
-            }
-            ui::step(i, lk);
+            if(s.velocity) lk = (mlFlag[k] & 1) ? ui::ST_TRIG_ALT : ui::ST_TRIG;
+            else if(s.stage == ST_SKIP) lk = ui::ST_X;
+            ui::step(i, lk, (mlFlag[k] & 2) != 0, (i % 4) == 0);          // above: a ratchet
         }
-        snprintf(infoL, sizeof(infoL), "P%d R%d S%d K%d", np, nr, ns, nk);
+        // the stages: length and mode (I one, M2 every 2nd.., H held, - none)
+        int o = 0; for(int st = 0; st < 8 && o < (int)sizeof(infoL) - 6; st++){ char t[8]; md(ml.st[st], t, sizeof t); o += snprintf(infoL + o, sizeof(infoL) - o, "%s%s", st ? " " : "", t); }
     }
 
     if(isPlaying && uiStepIdx>=0) ui::playhead(is64Engine(engine) ? uiStepIdx % 16 : uiStepIdx);
@@ -256,16 +261,20 @@ static void renderDrums(){
     static const char* const LANE_TAG[drm::L_N] = {"BD","SD","CP","CH","OH","TM","RS","CB"};
     const drm::Genre &g = drm::GENRES[drm::genre];
     char syn[24]; snprintf(syn, sizeof(syn), "SHRUB CH%d%s", drm::CH, busTag(true));
-    ui::header("DRM", syn, currentBpm, isPlaying, isMuteAll, isMuteCC);
+    ui::header("DRM", syn, currentBpm, isPlaying, isMuteAll, !isMuteCC);
 
-    int cur  = (isPlaying && uiStepIdx >= 0) ? uiStepIdx : -1;
+    int cur  = (isPlaying && uiStepIdx >= 0) ? (grooveMode ? grv::uiStep : uiStepIdx) : -1;
     int page = cur >= 0 ? cur / 16 : 0;
     char bar[8]; snprintf(bar, sizeof(bar), "%d/4", page + 1);
     char cx[8];  snprintf(cx, sizeof(cx), "%d", drm::complexity);
     ui::value(0, 0, "GENRE", g.name);
-    ui::knob (1, 0, "ENRG",  rawEnergy);
-    ui::knob (2, 0, "CPLX",  drm::complexity * 127 / 100, cx);
-    ui::value(3, 0, "BAR",   bar);
+    ui::knob (1, 0, (tiltOn && drm::genre != drm::GENRE_GRIDS) ? "TILT" : "ENRG",  rawEnergy);
+    if(drm::genre == drm::GENRE_GRIDS){                  // the point on Grids' map
+        ui::knob(2, 0, "X", drm::gx); ui::knob(3, 0, "Y", drm::gy);
+    } else {
+        ui::knob (2, 0, "CPLX",  drm::complexity * 127 / 100, cx);
+        ui::value(3, 0, "BAR",   bar);
+    }
 
     // 8 lanes x 16 steps of the current bar: accent 3 px, hit 2 px, ghost 1 px, empty a dot
     int y0 = ui::cellY(1) + 1;
@@ -293,8 +302,130 @@ static void renderDrums(){
     if(cur >= 0) ui::playhead(cur % 16);
 
     char infoL[40]; snprintf(infoL, sizeof(infoL), "KIT %s  BPM %d-%d", KIT_NAMES[g.kit], g.bpmLo, g.bpmHi);   // the genre's tempo range
+    if(drm::genre == drm::GENRE_GRIDS){
+        if(drm::gEuclid) snprintf(infoL, sizeof(infoL), "EUCLID %d/%d/%d%s", drm::gLen[0], drm::gLen[1], drm::gLen[2], tiltOn ? "  TILT=XY" : "");
+        else             snprintf(infoL, sizeof(infoL), "MAP  CHAOS %d%s", drm::gChaos, tiltOn ? "  TILT=XY" : "");
+    }
     char infoR[16]; ui::info(infoL, recLabel(infoR, sizeof(infoR)) ? infoR : nullptr);
     if(!recActive && !recArm) ui::pages(4, page);   // REC label takes the page dots' place (BAR shows the page anyway)
+}
+
+// ─────────────────────────────────────────────────────────────────
+// GROOVEBOX: the header shows the style and the three parts
+// (filled = the window on screen, a line through = muted)
+// ─────────────────────────────────────────────────────────────────
+
+static void grooveStrip(){
+    sprite.fillRect(28, 0, 124, 12, ui::BG);
+    ui::text(31, 2, drm::GENRES[drm::genre].name);
+    for(int w = 0; w < grv::W_N; w++){
+        int x = 70 + w * 26, y = 0, bw = 23;
+        bool on = (grv::g.win == w);
+        if(on) sprite.fillRect(x, y, bw, 11, ui::FG); else sprite.drawRect(x, y, bw, 11, ui::FG);
+        uint16_t c = on ? ui::BG : ui::FG;
+        ui::text(x + bw/2, y + 6, grv::WIN_NAMES[w], 1, c, MC_DATUM);
+        if(grv::mute[w]){ sprite.drawLine(x + 1, y + 9, x + bw - 2, y + 1, c); sprite.drawLine(x + 1, y + 10, x + bw - 2, y + 2, c); }
+    }
+}
+
+// The bass window: pattern, kick rule, energy, bar; the line over the bar with the kick under it
+static void renderGrvBass(){
+    using namespace grv;
+    char syn[24]; synthLabel(syn, sizeof(syn), PROF_BAS);
+    ui::header("BAS", syn, currentBpm, isPlaying, isMuteAll, !isMuteCC);
+    int cur  = (isPlaying && uiStepIdx >= 0) ? uiStep : -1;
+    int page = cur >= 0 ? cur / 16 : 0;
+    (void)page;
+    char oc[6]; snprintf(oc, sizeof(oc), bOct ? "%+d" : "0", (int)bOct);
+    ui::value(0, 0, "PATTERN", ARCH[archNow()].name);
+    ui::value(1, 0, "KICK",    KM_NAMES[g.km % KM_N]);
+    ui::knob (2, 0, tiltOn ? "TILT" : "ENRG",    rawEnergy);
+    ui::value(3, 0, "OCT",     oc);
+
+    // the line: a bar per note at its pitch (2 octaves), held steps joined, kick ticks under it
+    int top = ui::cellY(1) + 2, h = 30, lo = style().lo - 7;
+    for(int i = 0; i < 16; i++){
+        int k = page * 16 + i, x = ui::stepX(i);
+        const BStep &b = bpat[k];
+        if(b.fl & (B_ON | B_TIE)){
+            int n = b.note;
+            if(b.fl & B_TIE){ for(int j = k; j >= 0; j--) if(bpat[j].fl & B_ON){ n = bpat[j].note; break; } }
+            int y = top + h - 2 - constrain((n - lo) * (h - 3) / 33, 0, h - 3);
+            if(b.fl & B_ON) sprite.fillRect(x, y, ui::STEP_W, 3, ui::FG);
+            else sprite.fillRect(x - 2, y + 1, ui::STEP_W + 2, 1, ui::FG);
+        }
+        if(kick(k)) sprite.fillRect(x + 3, top + h + 3, ui::STEP_W - 6, 3, ui::FG);
+        else sprite.drawPixel(x + ui::STEP_W / 2, top + h + 4, ui::FG);
+    }
+    for(int i = 0; i < 16; i++){
+        const BStep &b = bpat[page * 16 + i];
+        ui::StepLook lk = (b.fl & B_ON) ? ((b.fl & B_SLD) ? ui::ST_TRIG_ALT : ui::ST_TRIG) : ((b.fl & B_TIE) ? ui::ST_MUTED : ui::ST_EMPTY);
+        ui::step(i, lk, (b.fl & B_ACC) != 0);
+    }
+    if(cur >= 0) ui::playhead(cur % 16);
+    char pr[28] = ""; {
+        int n = PROGS[g.prog % PROG_N].n, len = 0;
+        for(int k = 0; k < n; k++){ char c2[6]; chordName(g.prog, k * 4 / n, c2, sizeof c2); len += snprintf(pr + len, sizeof(pr) - len, "%s%s", k ? "-" : "", c2); }
+    }
+    char infoR[16]; ui::info(pr, recLabel(infoR, sizeof(infoR)) ? infoR : nullptr);
+    if(!recActive && !recArm) ui::pages(4, page);
+}
+
+// ─────────────────────────────────────────────────────────────────
+// BLUETOOTH MENU (BtnGO)
+// ─────────────────────────────────────────────────────────────────
+
+static void renderBle(int sel){
+    sprite.fillSprite(C_BLK);
+    ui::header("GO", ble::status, currentBpm, isPlaying, isMuteAll, !isMuteCC);
+    char r[6][34];
+    snprintf(r[0], sizeof r[0], "BLUETOOTH      %s", ble::enabled ? "ON" : "OFF");
+    snprintf(r[1], sizeof r[1], "%s", ble::scanning ? "SCANNING..." : "SCAN");
+    snprintf(r[2], sizeof r[2], "ROUTE          %s", bleRoute ? "BLE + USB/DIN" : "BLE ONLY");
+    if(bleLink) snprintf(r[3], sizeof r[3], "DISCONNECT     %.14s", ble::linkName);
+    else if(ble::savedAddr[0]) snprintf(r[3], sizeof r[3], "FORGET         %.14s", ble::savedName);
+    else snprintf(r[3], sizeof r[3], "DISCONNECT");
+    { static const char* const LM[LED_MODES] = {"OFF", "ON (SCREEN 100%)"}; snprintf(r[4], sizeof r[4], "LED            %s", LM[ledMode]); }
+    { char bar[8]; for(int i = 0; i < BRI_N; i++) bar[i] = i <= briLvl ? '#' : '.'; bar[BRI_N] = 0;
+      snprintf(r[5], sizeof r[5], "BRIGHTNESS  < %s > %d%%", bar, (BRI[briLvl] * 100 + 127) / 255); }
+    int rows = 6 + ble::devN, first = sel > 6 ? sel - 6 : 0;
+    for(int i = first, y = 15; i < rows && y < 104; i++, y += 14){
+        char line[40];
+        if(i < 6) snprintf(line, sizeof line, "%s", r[i]);
+        else {
+            const ble::Dev &d = ble::dev[i - 6];
+            bool cur = bleLink && !strcmp(d.addr, ble::savedAddr);
+            snprintf(line, sizeof line, "%c %-16.16s %4d %s", cur ? '*' : ' ', d.name, d.rssi, d.midi ? "MIDI" : "");
+        }
+        if(i == sel){ sprite.fillRect(0, y - 1, DISP_W, 13, ui::FG); ui::text(4, y + 2, line, 1, ui::BG); }
+        else ui::text(4, y + 2, line);
+        if(i == 3 || (i == 5 && rows > 6)) ui::hdots(0, y + 12, DISP_W);
+    }
+    char info[40];
+    if(!ble::available()) snprintf(info, sizeof info, "INSTALL NimBLE-Arduino FOR BT");
+    else if(bleLink) snprintf(info, sizeof info, "%.1f MS  PK %lu  LOST %lu", ble::linkIntervalUs / 1000.0f, (unsigned long)ble::sentPk, (unsigned long)(ble::lost + ble::failPk));
+    else snprintf(info, sizeof info, "^v MOVE  ENTER OK  GO CLOSE");
+    ui::hdots(0, 116, DISP_W);                         // (not ui::info: its rule would cross the list)
+    ui::text(2, ui::INFO_Y - 1, info);
+    present();
+}
+
+// ─────────────────────────────────────────────────────────────────
+// SHRUB PRESET (P): the number big, the neighbours small
+// ─────────────────────────────────────────────────────────────────
+static void renderPreset(int sel, bool pending){
+    sprite.fillSprite(C_BLK);
+    ui::header("PRE", "SHRUB", currentBpm, isPlaying, isMuteAll, !isMuteCC);
+    char num[6]; snprintf(num, sizeof num, "%03d", sel + 1);
+    ui::text(DISP_W / 2, 62, num, 5, ui::FG, MC_DATUM);
+    char a[8], b[8];
+    snprintf(a, sizeof a, "< %03d", (sel + 127) % 128 + 1);
+    snprintf(b, sizeof b, "%03d >", (sel + 1) % 128 + 1);
+    ui::text(4, 62, a, 1, ui::FG, ML_DATUM);
+    ui::text(DISP_W - 4, 62, b, 1, ui::FG, MR_DATUM);
+    ui::hdots(0, 116, DISP_W);
+    ui::text(2, ui::INFO_Y - 1, pending ? "< > 1  ^v 10  ...sending" : "< > 1  ^v 10  ENTER SEND  P CLOSE");
+    present();
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -307,29 +438,37 @@ static void renderHelp(){
     ui::header("KEYS", ENG_NAMES[engine], currentBpm, isPlaying, false, false, bv[0] ? bv : nullptr);
     const char* L[9];
     int n = 0;
-    L[n++] = "SPC PLAY  V NEW  B UNDO  F FLUX";
-    if(engine==ENGINE_DRUMS){
-        L[n++] = "Z </> GENRE   C COMPLEXITY";
-        L[n++] = "UP/DN ENERGY (SAME GROOVE)";
+    if(grooveMode){
+        L[n++] = "SPC PLAY  V NEW  HOLD V ALL  B UNDO";
+        L[n++] = "TAB BAS/SYN/DRM A S D MUTE M ALL I MAN";
+        L[n++] = grv::g.win==grv::W_DRM ? (drm::genre == drm::GENRE_GRIDS ? "Z STYLE </> X SH</> Y X MODE C CHAOS" : "Z </> STYLE  X CPLX  F FLUX") :
+                 grv::g.win==grv::W_BAS ? "Z PATTERN  X KICK  C SCALE  F VARY" : "Z PART  X SOUND  C SCALE  F FLUX";
+        L[n++] = grv::g.win==grv::W_DRM ? "UP/DN ENERGY  </> STYLE" :
+                 grv::g.win==grv::W_BAS ? "UP/DN ENERGY  </> BASS OCTAVE" : "UP/DN ENERGY  </> ROOT  -= OCT";
+        L[n++] = "[ ] BPM SHIFT+1-8 SAVE OPT TILT P PRE";
+        L[n++] = "CTRL+1-8 LOAD, ENTER CONFIRMS";
+        L[n++] = "R REC 4 BARS  SHIFT+R 8  R AGAIN OFF";
+        L[n++] = (lfoSync ? "FN+[ ]LAT +R LAT0 +M MAN +O ROT +L SYNC" : "FN+[ ]LAT +R LAT0 +M MAN +O ROT +L FREE");
     } else {
-        const char* z = "E SCALE  TAB SYNTH";
-        switch(engine){
-            case ENGINE_BASS: case ENGINE_ELECTRO: z = "Z STYLE  E SCALE  TAB SYNTH"; break;
-            case ENGINE_ML185:  z = "E SCALE  X RAW/SCL  TAB SYNTH"; break;
-            case ENGINE_TURING: z = "Z RANGE  E SCALE  TAB SYNTH"; break;
-            case ENGINE_ARP:    z = "Z FIGURE  X RATE  E SCL  TAB"; break;
-            case ENGINE_STABS:  z = "Z COLOR  E SCALE  TAB SYNTH"; break;
-            case ENGINE_PAD:    z = "Z SCENE  X ENTRY  E SCL  TAB"; break;
-            default: break;
-        }
-        L[n++] = z;
-        L[n++] = engine==ENGINE_TURING ? "UP/DN ENERGY = FLIP  </> ROOT" : "UP/DN ENERGY </> ROOT -= OCT";
+    L[n++] = "SPC PLAY  V NEW  B UNDO  F FLUX";
+    static char zl[40];                                // Z / X / C of this engine, from ENG_PARAMS
+    { int o = 0; static const char K[3] = {'Z','X','C'};
+      for(int k = 0; k < 3; k++){ uint8_t ep = ENG_PARAMS[engine][k]; if(!ep) continue;
+          o += snprintf(zl + o, sizeof(zl) - o, "%s%c %s", o ? "  " : "", K[k], EP_NAMES[ep]); }
+      if(engine != ENGINE_DRUMS && o < 30) snprintf(zl + o, sizeof(zl) - o, "  TAB SYNTH"); }
+    if(engine==ENGINE_DRUMS){
+        L[n++] = zl;
+        L[n++] = drm::genre == drm::GENRE_GRIDS ? "UP/DN FILL  </> X  SHIFT+</> Y" : "UP/DN ENERGY  </> GENRE";
+    } else {
+        L[n++] = zl;
+        L[n++] = engine==ENGINE_TURING ? "UP/DN ENERGY = FLIP  </> ROOT" : engine==ENGINE_ML185 ? "UP/DN RAW OCT  SHIFT+C LEN  </> ROOT" : "UP/DN ENERGY </> ROOT -= OCT";
     }
-    L[n++] = "1-9 ENGINE 0 DRUMS  M MUTE [ ]BPM";
-    L[n++] = "SHIFT+1-8 SAVE";
+    L[n++] = "1-9 ENG 0 DRM  M MUTE  I MANUAL  [ ]BPM";
+    L[n++] = "SHIFT+1-8 SAVE  OPT TILT  P PRESET";
     L[n++] = "CTRL+1-8 LOAD, ENTER CONFIRMS";
     L[n++] = "R REC 4 BARS  SHIFT+R 8  R AGAIN OFF";
-    L[n++] = "FN+[ ]LAT FN+R LAT0 FN+M CC FN+O ROT";
+    L[n++] = (lfoSync ? "FN+[ ]LAT +R LAT0 +M MAN +O ROT +L SYNC" : "FN+[ ]LAT +R LAT0 +M MAN +O ROT +L FREE");
+    }
     for(int i = 0; i < n; i++) ui::text(4, 17 + i * 13, L[i]);
     char j[40];
     if(isPlaying) snprintf(j, sizeof(j), "CLOCK JIT %lu/%luus  NOTE +%luus", (unsigned long)jitMaxUs, (unsigned long)jitAvgUs, (unsigned long)noteLagMaxUs);
@@ -346,7 +485,13 @@ static void renderUI(){
     if(inp.modFn){ renderHelp(); return; }
     sprite.fillSprite(C_BLK);
 
-    if(engine==ENGINE_DRUMS) renderDrums();
+    if(grooveMode){
+        if(grv::g.win==grv::W_DRM)      renderDrums();
+        else if(grv::g.win==grv::W_BAS) renderGrvBass();
+        else                            renderSeq();
+        grooveStrip();
+    }
+    else if(engine==ENGINE_DRUMS) renderDrums();
     else                          renderSeq();
 
     uint32_t now=millis();

@@ -164,6 +164,7 @@ static const Riff* const RIFFS[BG_COUNT] = {RIFF_TH, RIFF_DH, RIFF_TK};
 static const int RIFF_N[BG_COUNT] = {6, 6, 8};
 static const uint8_t BASS_GATE[BG_COUNT] = {3, 4, 2};  // ticks: tech house mid, deep longer, techno dry
 
+static void tailUpdate(int bpm);                       // envelope times from the BPM on SHRUB (below)
 #include "Engines.h"                                   // engines 5..9 (Electro uses the riff code below)
 
 // The riff set and gate of the engine playing riffs (Bass or Electro)
@@ -273,34 +274,118 @@ static inline bool riffEngine(){ return engine == ENGINE_BASS || engine == ENGIN
 // ENGINE 3: ML-185 — Stochastic Stage Sequencer
 // ─────────────────────────────────────────────────────────────────
 
-static void genML185(Step *p, int root, Scale sc) {
-    const ScaleDef *s=&SCALES[sc];
-    for(int i=0;i<PAT_LEN;i++){
-        int r=rng.pct();Stage st;
-        if(r<50)st=ST_PLAY;else if(r<70)st=ST_REST;else if(r<85)st=ST_SLIDE;else st=ST_SKIP;
-        int note;
-        if(ml185_legacy){note=root+rng.rng(0,24);}
-        else{int idx2=rng.rng(0,s->len*2-1);note=root+s->iv[idx2%s->len]+(idx2/s->len)*12;}
-        note=foldNote(note,24,96);
-        int vel=0;if(st==ST_PLAY)vel=rng.rng(85,120);else if(st==ST_SLIDE)vel=rng.rng(70,100);
-        uint8_t glide=(st==ST_SLIDE)?rng.rng(40,90):0;
-        int8_t micro=0;                                   // no swing: the output is quantized downstream
-        p[i].note=(uint8_t)note;p[i].velocity=(uint8_t)vel;p[i].microUs=micro;p[i].glide=glide;p[i].stage=st;
-    }
-}
+// After ML-185 by 3st (Max for Live; "heavily inspired by RYK's M-185" for the Roland
+// System 100m). Its logic, rebuilt from the device: 8 STAGES, each with a PITCH (-36..+35
+// semitones around the centre), a VELOCITY (0..126), a LENGTH of 1..8 clock pulses and a
+// MODE: 0 = no trigger, I = one trigger on the stage's first pulse, II = a trigger on every
+// pulse, thinned by the stage's DIVISION (1: every pulse, 2: 1st 3rd 5th.., 3: 1st 4th 7th..,
+// 4: 1st 5th..), I- = one trigger held as long as the stage lasts. 3st's Random sets every
+// stage's pitch (uniform over six octaves, chromatic) and velocity (uniform 0..126): that is
+// V here (RAW). The layout (lengths, modes, divisions) is set by hand on the device; here F
+// throws a new one and keeps the notes. Length: 16 = fixed (16 pulses, then from the top;
+// 3st's "fixed" dial x4), FREE = all 8 stages' lengths added up (polymetric, starting over
+// every 4 bars). Up / Down move the RAW notes by octaves (3st's Coarse Tune, +-2 octaves).
+// Our additions on C: PROB (the II pulses after the first, each by chance: more with energy)
+// and RATCH (an I stage's trigger hit 2 times inside the 16th, 3 at high energy), off by
+// default. Z: RAW / SCALE / GATE, X: the scale (3st has no scale).
+// ─────────────────────────────────────────────────────────────────
+enum { MM_OFF, MM_I, MM_II, MM_HOLD, MM_N };
+enum { MF_NONE, MF_PROB, MF_RATCH, MF_BOTH, MF_N };
+static const char* const MF_NAMES[MF_N] = {"PLAIN", "PROB", "RATCH", "PROB+RAT"};
+struct MlStage { int8_t pitch; uint8_t cnt, mode, div, vel; };
+struct MlState { MlStage st[8]; uint8_t lenFree, fx; int8_t oct; uint32_t seed; };
+static MlState ml;
+static bool mlOk = false;
+static Step mlPat[64];                          // rendered, played as a 4-bar engine
+static uint8_t mlFlag[64];                      // bit0: a PROB pulse, bit1: a RATCH pulse; bits 4..6 its stage
+static uint8_t mlLen = 16;                      // pulses in one pass (rendered)
 
-static void mutML185(Step *p, int root, Scale sc) {
-    const ScaleDef *s=&SCALES[sc];
-    for(int i=0;i<PAT_LEN;i++){
-        Stage st=p[i].stage;if(st==ST_REST||st==ST_SKIP)continue;
-        int note;
-        if(ml185_legacy){note=root+rng.rng(0,24);}
-        else{int idx2=rng.rng(0,s->len*2-1);note=root+s->iv[idx2%s->len]+(idx2/s->len)*12;}
-        p[i].note=(uint8_t)foldNote(note,24,96);
-        if(st==ST_PLAY)p[i].velocity=(uint8_t)rng.rng(85,120);
-        else if(st==ST_SLIDE)p[i].velocity=(uint8_t)rng.rng(70,100);
+static bool mlInScale(int pc){ const ScaleDef *s = &SCALES[curScale]; for(int k = 0; k < s->len; k++) if(s->iv[k] == pc) return true; return false; }
+static inline int mlFold(int n){ while(n < 12) n += 12; while(n > 108) n -= 12; return n; }
+// The stage's note: centre = root + 2 octaves (root C2 -> C4 = 3st's C3, MIDI 60) + pitch + octaves
+static int mlNote(int root, int pitch){
+    int rel = pitch + 12 * ml.oct, pc = (rel % 12 + 12) % 12, n = root + 24 + rel;
+    if(ml185Mode == M185_SCALE && !mlInScale(pc)){
+        const ScaleDef *s = &SCALES[curScale]; int best = 0, bd = 99;
+        for(int o = -12; o <= 12; o += 12) for(int k = 0; k < s->len; k++){
+            int c = s->iv[k] + o, d = abs(c - pc);
+            if(d < bd || (d == bd && c < best)){ bd = d; best = c; }
+        }
+        n = root + 24 + (rel - pc) + best;
+    }
+    return mlFold(n);
+}
+static void mlRender(int root){
+    Step seq[64]; uint8_t fl[64]; int L = 0;
+    const bool prob = ml.fx == MF_PROB || ml.fx == MF_BOTH, rat = ml.fx == MF_RATCH || ml.fx == MF_BOTH;
+    for(int st = 0; st < 8 && L < 64; st++){
+        const MlStage &g = ml.st[st];
+        bool cut = (ml185Mode == M185_GATE) && !mlInScale(((g.pitch + 12 * ml.oct) % 12 + 12) % 12);
+        int note = mlNote(root, g.pitch), dv = g.div < 1 ? 1 : g.div;
+        for(int p = 0; p < g.cnt && L < 64; p++, L++){
+            Step &o = seq[L]; o.note = (uint8_t)note; o.velocity = 0; o.glide = 0; o.microUs = 0; o.gate = 0; o.stage = ST_REST;
+            fl[L] = (uint8_t)(st << 4);
+            bool on = false;
+            switch(g.mode){
+                case MM_I:    on = (p == 0); if(on && rat) fl[L] |= 2; break;
+                case MM_II:   on = (p % dv == 0); if(on && prob && p) fl[L] |= 1; break;
+                case MM_HOLD: on = (p == 0); if(p) o.stage = ST_SKIP; break;   // held: the next pulses don't touch it
+                default: break;
+            }
+            if(!on || cut) continue;
+            o.stage = ST_PLAY;
+            o.velocity = g.vel ? g.vel : 1;                   // 3st sends velocity 0..126; 0 would be a NoteOff
+            if(g.mode == MM_HOLD) o.gate = (uint8_t)constrain(g.cnt * 6 - 1, 1, 47);
+        }
+    }
+    if(L < 1) L = 1;
+    mlLen = (uint8_t)L;
+    for(int i = 0; i < 64; i++){
+        int q = ml.lenFree ? i % L : (i % 16) % L;          // 16: the fixed-length reset
+        mlPat[i] = seq[q]; mlFlag[i] = fl[q];
+    }
+    for(int i = 0; i < PAT_LEN; i++) pattern[i] = mlPat[i];   // the first bar, for the screen, the tail and the filter base
+}
+// 3st's Random: every stage's pitch (-36..+35) and velocity (0..126), uniform
+static void mlRandomNotes(){ for(int st = 0; st < 8; st++){ ml.st[st].pitch = (int8_t)(rng.rng(0, 71) - 36); ml.st[st].vel = (uint8_t)rng.rng(0, 126); } }
+// A layout (on the device it's set by hand): lengths, modes, divisions
+static void mlRandomLayout(){
+    static const uint8_t MW[MM_N] = {10, 40, 30, 20};       // 0, I, II, I-
+    static const uint8_t DW[4]    = {50, 25, 12, 13};       // division 1..4
+    for(int st = 0; st < 8; st++){
+        MlStage &g = ml.st[st];
+        g.cnt = (uint8_t)rng.rng(1, 4) + (rng.pct() < 15 ? (uint8_t)rng.rng(1, 4) : 0);
+        int r = rng.pct(), m = 0; while(m < MM_N - 1 && r >= MW[m]){ r -= MW[m]; m++; } g.mode = (uint8_t)m;
+        r = rng.pct(); int d = 0; while(d < 3 && r >= DW[d]){ r -= DW[d]; d++; } g.div = (uint8_t)(d + 1);
     }
 }
+static void genML185(Step *p, int root, Scale sc) {          // a new engine: a layout and notes
+    (void)p; (void)sc;
+    mlRandomLayout(); mlRandomNotes(); ml.seed = rng.next();
+    mlOk = true; mlRender(root);
+}
+static void mlNewNotes(int root){ if(!mlOk) genML185(nullptr, root, curScale); mlRandomNotes(); ml.seed = rng.next(); mlRender(root); }
+static void mutML185(Step *p, int root, Scale sc) {          // F: a new layout, the same notes
+    (void)p; (void)sc;
+    if(!mlOk){ genML185(nullptr, root, sc); return; }
+    mlRandomLayout(); ml.seed = rng.next(); mlRender(root);
+}
+// An older slot without stages: its first 8 odd steps become the stages (2 pulses, I)
+static void mlFromPattern(int root){
+    for(int st = 0; st < 8; st++){
+        const Step &a = pattern[st * 2];
+        MlStage &g = ml.st[st];
+        g.pitch = (int8_t)constrain((int)a.note - root - 24, -36, 35); g.cnt = 2; g.div = 1;
+        g.mode = a.velocity ? MM_I : MM_OFF; g.vel = a.velocity ? a.velocity : 100;
+    }
+    ml.lenFree = 0; ml.fx = MF_NONE; ml.oct = 0; ml.seed = 0x185u; mlOk = true; mlRender(root);
+}
+// At a step: a PROB pulse plays by chance (energy), a RATCH pulse hits 2 or 3 times
+static inline bool mlProbPlays(int idx){
+    if(!(mlFlag[idx & 63] & 1)) return true;
+    return hpct(ml.seed, idx & 63, 41) < 25 + rawEnergy * 60 / 127;
+}
+static inline uint8_t mlRatchet(int idx){ return (mlFlag[idx & 63] & 2) ? (rawEnergy > 85 ? 3 : 2) : 0; }
 
 
 // ─────────────────────────────────────────────────────────────────
@@ -408,6 +493,7 @@ static void regeneratePattern(){
     }
     elSeed = elSeed * 1103515245u + 12345u;
     if(engine!=ENGINE_DRUMS) shrubScene();          // SHRUB targets: the engine's sound
+    tailUpdate(currentBpm);
 }
 static void softMutatePattern(){
     switch(engine){
@@ -423,6 +509,7 @@ static void softMutatePattern(){
         case ENGINE_DRUMS:   drm::flux(); break;
         default: break;
     }
+    tailUpdate(currentBpm);
 }
 // Transpose the whole pattern without destroying it.
 // The shift is limited so that NO note hits the range edge (no collapsing).
@@ -430,6 +517,7 @@ static void softMutatePattern(){
 // Engines 6..9 simply re-render at the new root (the caller keeps the root in range).
 static int transposePattern(int semi){
     if(structEngine()){ if(semi) renderEngineAt(rootNote+semi); return semi; }
+    if(engine==ENGINE_ML185){ if(!mlOk) genML185(nullptr,rootNote,curScale); int r=constrain(rootNote+semi,24,84); mlRender(r); return r-rootNote; }
     int lo=127,hi=0; bool any=false;
     for(int i=0;i<PAT_LEN;i++) if(pattern[i].velocity>0){
         any=true; if(pattern[i].note<lo)lo=pattern[i].note; if(pattern[i].note>hi)hi=pattern[i].note;
@@ -457,6 +545,7 @@ static void genRestore(const GenState &g){ tm=g.tm; arp=g.arp; stb=g.stb; pad=g.
 struct Snapshot {
     bool valid; Engine eng;
     Step pat[PAT_LEN]; MelodyEngine mel;
+    MlState mls; bool mlValid; uint8_t mlMode;
     Step bEnd[PAT_LEN]; bool bEndOn; int bRiff;
     char bN[PAT_LEN+1], bF[PAT_LEN+1], bN4[PAT_LEN+1], bF4[PAT_LEN+1];
     uint32_t dSeed, dPool; int dGenre, dCplx;
@@ -486,6 +575,7 @@ static volatile bool trigUndo=false, trigRescale=false;
 static void takeSnapshot(Snapshot &s){
     s.valid=true; s.eng=engine;
     memcpy(s.pat,pattern,sizeof(pattern)); s.mel=melEng;
+    s.mls=ml; s.mlValid=mlOk; s.mlMode=ml185Mode;
     memcpy(s.bEnd,bassEnd,sizeof(bassEnd)); s.bEndOn=bassEndOn; s.bRiff=bassRiff;
     memcpy(s.bN,bassN,sizeof(bassN)); memcpy(s.bF,bassF,sizeof(bassF)); memcpy(s.bN4,bassN4,sizeof(bassN4)); memcpy(s.bF4,bassF4,sizeof(bassF4));
     s.dSeed=drm::seed; s.dPool=drm::poolSeed; s.dGenre=drm::genre; s.dCplx=drm::complexity;
@@ -493,6 +583,7 @@ static void takeSnapshot(Snapshot &s){
 }
 static void restoreSnapshot(const Snapshot &s){
     memcpy(pattern,s.pat,sizeof(pattern)); melEng=s.mel;
+    ml=s.mls; mlOk=s.mlValid; ml185Mode=s.mlMode; if(engine==ENGINE_ML185 && mlOk) mlRender(rootNote);
     memcpy(bassEnd,s.bEnd,sizeof(bassEnd)); bassEndOn=s.bEndOn; bassRiff=s.bRiff;
     memcpy(bassN,s.bN,sizeof(bassN)); memcpy(bassF,s.bF,sizeof(bassF)); memcpy(bassN4,s.bN4,sizeof(bassN4)); memcpy(bassF4,s.bF4,sizeof(bassF4));
     drm::seed=s.dSeed; drm::poolSeed=s.dPool; drm::genre=s.dGenre; drm::complexity=s.dCplx;
@@ -503,6 +594,8 @@ static void restoreSnapshot(const Snapshot &s){
 }
 static inline bool canUndo(){ return undoSnap.valid && undoSnap.eng==engine; }
 
+#include "Groove.h"                                    // groovebox mode (boot option 3)
+
 // Pending pattern requests (V / F / Z / engine or scale change).
 // Called from prepareStep while playing, and from loop() while stopped,
 // so the screen shows the new pattern immediately.
@@ -512,10 +605,12 @@ static void processPatternTriggers(bool playing){
     if(trigRescale){ trigRescale=false;                 // E (scale) or Z on engines 6..9: same idea, re-rendered
         if(riffEngine()) bassRerender(pattern,rootNote);
         else if(structEngine()){ renderEngine(); if(isPolyEngine(engine)) shrubScene(); }
+        else if(engine==ENGINE_ML185){ if(!mlOk) genML185(nullptr,rootNote,curScale); mlRender(rootNote); }   // mode / scale / length: the same stages
         else softMutatePattern(); }
-    if(trigFresh){trigFresh=false;if(engine==ENGINE_DRUMS)drm::fresh();else regeneratePattern();if(playing)trigPhaseReset=true;rawEnergy=constrain(rawEnergy+rng.rng(-13,13),0,127);}
+    if(trigFresh){trigFresh=false;if(engine==ENGINE_DRUMS)drm::fresh();else if(engine==ENGINE_ML185)mlNewNotes(rootNote);else regeneratePattern();if(playing)trigPhaseReset=true;if(!isMuteCC) rawEnergy=constrain(rawEnergy+rng.rng(-13,13),0,127);}   // manual: energy is the hand's alone
     if(trigFlux){trigFlux=false;softMutatePattern();}
     if(trigRegen){trigRegen=false;regeneratePattern();}
+    grv::process();                                       // groovebox requests, and the bass refit
 }
 
 // Gate length per engine, in clock ticks (6 ticks = one 16th)
@@ -524,6 +619,176 @@ static uint8_t gateTicks(){
         case ENGINE_BASS: case ENGINE_ACID: case ENGINE_TURING: case ENGINE_ARP: return 3;
         case ENGINE_ELECTRO: return 2;
         default: return 4;
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────
+// ENVELOPE TIMES ON SHRUB, from the pattern and the BPM, so every note, stab and chord
+// rings for a musical length and never runs into the next one.
+//
+// Line engines (Melody, Bass, ML-185, Acid): only the tail.
+//  1. the notes' onsets in the 16-step loop -> the typical distance between two notes
+//     (the median, so one long rest doesn't stretch everything); slides are left out
+//  2. the typical gate -> the free time after a note until the next one
+//  3. the engine's share of that free time: Bass 50 % (tight, out of the kick's way),
+//     Acid 35 % (a dry 303), ML-185 60 %, Melody 90 % (notes join)
+//  4. snapped down to a note value at the current BPM (1/64 .. 2 bars, dotted included)
+//  5. SHRB: ENV1 RELEASE (CC 72). S303: BASS DCY (CC 118), whose decay runs from the
+//     note's start, so it gets a share of the whole distance (Bass 85 %, Acid 70 %,
+//     ML-185 80 %, Melody 90 %).
+// Scene engines on SHRB set attack (73), decay (75) and release (72) the same way:
+//  Electro  decay 70 % of the note distance (sustain 0: the decay is the note), tail 40 %
+//  Turing   decay = the note distance, tail 70 %
+//  Arp      decay 3/4 of an arp step (1/16 or 1/8), release 1/2 of it
+//  Stabs    decay a dotted 1/16, release a 1/16 (the delay carries the echo)
+//  Pad      attack, decay and release in beats by scene (DUB 1/2 2 2, AIR 2 1 4,
+//           DARK 1 1 2, GLASS 1/4 1 1), never more than a quarter (attack) or half
+//           (release) of how long a chord lasts
+// SHRUB's ENV knobs (read on the unit): A, D, R 0..32 s with 1 s at the middle, so
+// t = 32 s * x^5 with x = CC / 127 (32 * 0.5^5 = 1 s). Sustain -inf..0 dB with -12 dB at
+// the middle (level x^2) fits the same Serum-style power law.
+// BASS DCY shows only 0..100 %: its time isn't known, an exponential 30 ms .. 3 s is assumed.
+// LFO1 RATE (read on the unit): 0..100 Hz with 6.26 Hz at the middle -> Hz = 100 * x^4.
+// Scene engines set it to a whole number of bars: Electro 1, Turing 2, Arp 1, Stabs 2,
+// Pad DUB 1, AIR 4, DARK 8, GLASS 1/2.
+// LFO1 with BPM (sync) on (Fn+L tells the firmware): the knob has 42 even steps, read on the
+// unit: from the top fast, 1/256T, 1/512., 1/256, 1/128T, 1/256., 1/128, 1/64T, 1/128., 1/64,
+// 1/32T, 1/64., 1/32, 1/16T, 1/32., 1/16, 1/8T, 1/16., 1/8, 1/4T, 1/8., 1/4 (21 steps down,
+// the middle), 1/2T, 1/4., 1/2, bar T, 1/2., bar, 2 bar T, 1.5 bar, 2 bar ... 32 bar at the
+// bottom. Step i (0 = bottom) is sent as its centre, CC = (i + 0.5) * 127 / 42.
+// Steps 1/2 (17), bar (14), 2 bar (11) follow from the reading; 4 bar (8) and 8 bar (5)
+// assume the bottom continues the same way (4 bar T, 3, 4, 8 bar T, 6, 8, 16 bar T, 12, 16,
+// 24, 32 bar): not checked on the unit yet.
+// Recomputed every bar (a BPM change lands on the next bar), on every new pattern and scene.
+// ─────────────────────────────────────────────────────────────────
+static const float ENV_MS_MAX = 32000.0f, ENV_POW = 5.0f;      // SHRUB ENV1/ENV2 times (measured)
+static const float BDCY_MS_MIN = 30.0f, BDCY_MS_MAX = 3000.0f;  // 303 BASS DCY (assumed: the unit shows %)
+static const float LFO_HZ_MAX = 100.0f, LFO_POW = 4.0f;         // SHRUB LFO1 RATE (measured)
+static uint8_t lfoSyncCC(float bars){                             // the BPM knob's step for 'bars' bars
+    int i = bars <= 0.5f ? 17 : bars <= 1 ? 14 : bars <= 2 ? 11 : bars <= 4 ? 8 : 5;
+    return (uint8_t)lroundf(((float)i + 0.5f) * 127.0f / 42.0f);
+}
+static inline uint8_t lfoBarsCC(float bars, int bpm){              // an LFO cycle of 'bars' bars
+    if(lfoSync) return lfoSyncCC(bars);
+    float hz = (float)bpm / 60.0f / (4.0f * bars);
+    return (uint8_t)constrain((int)lroundf(127.0f * powf(hz / LFO_HZ_MAX, 1.0f / LFO_POW)), 0, 127);
+}
+// Power-law knob: ms = max * (CC/127)^pow  ->  CC = 127 * (ms/max)^(1/pow)
+static uint8_t msToCCPow(float ms, float maxMs, float pw){
+    if(ms <= 0) return 0;
+    if(ms >= maxMs) return 127;
+    return (uint8_t)constrain((int)lroundf(127.0f * powf(ms / maxMs, 1.0f / pw)), 0, 127);
+}
+static inline float ccToMsPow(int cc, float maxMs, float pw){ return maxMs * powf((float)cc / 127.0f, pw); }
+static uint8_t msToCC(float ms, float lo, float hi){
+    if(ms <= lo) return 0;
+    if(ms >= hi) return 127;
+    return (uint8_t)constrain((int)lroundf(127.0f * logf(ms / lo) / logf(hi / lo)), 0, 127);
+}
+static inline uint8_t envCCms(float ms){ return msToCCPow(ms, ENV_MS_MAX, ENV_POW); }
+// The longest note value (in 16ths) that fits in ms, at least a 1/64
+static float snapDown(float ms, float stepMs){
+    static const float G[] = {0.25f, 0.5f, 0.75f, 1, 1.5f, 2, 3, 4, 6, 8, 12, 16, 24, 32};
+    float best = G[0] * stepMs;
+    for(float g : G) if(g * stepMs <= ms + 0.5f) best = g * stepMs;
+    return best;
+}
+static float tailMs = 0;                                   // the release (or 303 decay), for tests
+static void envSet(int n, uint8_t c0, uint8_t v0, uint8_t c1 = CC_NONE, uint8_t v1 = 0, uint8_t c2 = CC_NONE, uint8_t v2 = 0,
+                   uint8_t c3 = CC_NONE, uint8_t v3 = 0){
+    envN = 0;                                              // (the MIDI task reads envN first)
+    envCC[0] = c0; envVal[0] = v0; envCC[1] = c1; envVal[1] = v1; envCC[2] = c2; envVal[2] = v2; envCC[3] = c3; envVal[3] = v3;
+    envN = (uint8_t)n;
+}
+// The typical note distance and gate (ms) of the 16-step pattern; false = no notes
+static bool patTiming(float stepMs, float &ioi, float &gateMs){
+    int on[PAT_LEN], n = 0;
+    for(int i = 0; i < PAT_LEN; i++){
+        const Step &s = pattern[i];
+        if(s.velocity > 0 && !(engine == ENGINE_ML185 && s.stage == ST_SKIP)) on[n++] = i;
+    }
+    if(n == 0) return false;
+    int gaps[PAT_LEN], gn = 0; float gateSum = 0; int gateN = 0;
+    for(int k = 0; k < n; k++){
+        int i = on[k], nx = on[(k + 1) % n];
+        int gap = (nx - i + PAT_LEN - 1) % PAT_LEN + 1;               // 1..16 steps
+        const Step &s = pattern[i], &ns = pattern[nx];
+        if(ns.glide > 0 && gap == 1) continue;                         // a slide: joined
+        gaps[gn++] = gap;
+        int gt = s.gate ? s.gate : gateTicks();
+        gateSum += (float)min(gt, gap * 6); gateN++;
+    }
+    if(gn == 0){ gaps[gn++] = 1; gateSum = (float)gateTicks(); gateN = 1; }
+    for(int a = 1; a < gn; a++) for(int b = a; b > 0 && gaps[b] < gaps[b - 1]; b--){ int t = gaps[b]; gaps[b] = gaps[b - 1]; gaps[b - 1] = t; }
+    ioi = (float)gaps[gn / 2] * stepMs;
+    gateMs = gateSum / (float)gateN * stepMs / 6.0f;
+    return true;
+}
+// The part's typical note (the median of what it plays), for the SHRUB cutoff base
+static int partMedianNote(){
+    uint8_t nn[72]; int n = 0;
+    if(isPolyEngine(engine)){
+        for(int k = 0; k < poly::evN && n < 72; k++) for(int j = 0; j < poly::ev[k].n && n < 72; j++) nn[n++] = poly::ev[k].note[j];
+    } else if(engine == ENGINE_ARP){
+        for(int i = 0; i < 64 && n < 72; i++) if(arpPat[i].velocity) nn[n++] = arpPat[i].note;
+    } else {
+        for(int i = 0; i < PAT_LEN; i++) if(pattern[i].velocity) nn[n++] = pattern[i].note;
+    }
+    if(n == 0) return rootNote;
+    for(int a = 1; a < n; a++) for(int b = a; b > 0 && nn[b] < nn[b - 1]; b--){ uint8_t t = nn[b]; nn[b] = nn[b - 1]; nn[b - 1] = t; }
+    return nn[n / 2];
+}
+static void tailUpdate(int bpm){
+    bool syn = shrubTarget(), s3 = shrub303();
+    if(syn && engine != ENGINE_DRUMS) cutSetBase(partMedianNote());   // the filter's base for this pattern
+    if(bpm <= 0 || (!syn && !s3) || !(lineEngine() || envEngine())){ envN = 0; return; }
+    float stepMs = 15000.0f / (float)bpm, beat = 4 * stepMs;
+    bool patEngine = lineEngine() || engine == ENGINE_ELECTRO || engine == ENGINE_TURING;
+    float ioi = stepMs, gateMs = stepMs / 2;
+    if(patEngine && !patTiming(stepMs, ioi, gateMs)){ envN = 0; return; }
+    float freeMs = ioi - gateMs; if(freeMs < 0) freeMs = 0;
+    if(s3){                                                        // the 303 voice: its decay only
+        if(!patEngine){ envN = 0; return; }
+        float share = engine == ENGINE_BASS ? 0.85f : engine == ENGINE_ACID ? 0.70f : engine == ENGINE_ML185 ? 0.80f :
+                      engine == ENGINE_ELECTRO ? 0.60f : engine == ENGINE_TURING ? 0.80f : 0.90f;
+        tailMs = snapDown(share * ioi, stepMs);
+        envSet(1, 118, msToCC(tailMs, BDCY_MS_MIN, BDCY_MS_MAX));
+        return;
+    }
+    switch(engine){
+        case ENGINE_MELODY: case ENGINE_BASS: case ENGINE_ML185: case ENGINE_ACID: {
+            float share = engine == ENGINE_BASS ? 0.50f : engine == ENGINE_ACID ? 0.35f : engine == ENGINE_ML185 ? 0.60f : 0.90f;
+            tailMs = snapDown(share * freeMs, stepMs);
+            envSet(1, 72, envCCms(tailMs));
+        } break;
+        case ENGINE_ELECTRO: {
+            float d = snapDown(0.7f * ioi, stepMs); tailMs = snapDown(0.4f * freeMs, stepMs);
+            envSet(4, 73, 0, 75, envCCms(d), 72, envCCms(tailMs), 76, lfoBarsCC(1, bpm));
+        } break;
+        case ENGINE_TURING: {
+            float d = snapDown(ioi, stepMs); tailMs = snapDown(0.7f * freeMs, stepMs);
+            envSet(4, 73, 0, 75, envCCms(d), 72, envCCms(tailMs), 76, lfoBarsCC(2, bpm));
+        } break;
+        case ENGINE_ARP: {
+            float as = (arp.slow ? 2.0f : 1.0f) * stepMs;
+            float d = snapDown(0.75f * as, stepMs); tailMs = snapDown(0.5f * as, stepMs);
+            envSet(4, 73, 0, 75, envCCms(d), 72, envCCms(tailMs), 76, lfoBarsCC(1, bpm));
+        } break;
+        case ENGINE_STABS: {
+            float d = snapDown(1.5f * stepMs, stepMs); tailMs = snapDown(stepMs, stepMs);
+            envSet(4, 73, 0, 75, envCCms(d), 72, envCCms(tailMs), 76, lfoBarsCC(2, bpm));
+        } break;
+        case ENGINE_PAD: {
+            static const float A[4] = {0.5f, 2, 1, 0.25f}, D[4] = {2, 1, 1, 1}, Rl[4] = {2, 4, 2, 1};   // beats: DUB AIR DARK GLASS
+            int sc = pad.scene % 4, n = PROGS[pad.prog % PROG_N].n;
+            float chord = 16.0f * stepMs * 4.0f / (float)(n > 0 ? n : 1);       // how long one chord lasts
+            float a = snapDown(min(A[sc] * beat, chord / 4), stepMs);
+            float d = snapDown(D[sc] * beat, stepMs);
+            tailMs = snapDown(min(Rl[sc] * beat, chord / 2), stepMs);
+            static const float LB[4] = {1, 4, 8, 0.5f};                                 // LFO bars: DUB AIR DARK GLASS
+            envSet(4, 73, envCCms(a), 75, envCCms(d), 72, envCCms(tailMs), 76, lfoBarsCC(LB[sc], bpm));
+        } break;
+        default: envN = 0; break;
     }
 }
 
@@ -537,6 +802,7 @@ static int playIndex(int step, int phase){
 static inline const Step* stepAt(int step, int idx){
     if(riffEngine()&&bassEndOn&&((step/PAT_LEN)%4)==3) return &bassEnd[idx];
     if(engine==ENGINE_ARP) return &arpPat[idx];
+    if(engine==ENGINE_ML185) return &mlPat[idx & 63];
     return &pattern[idx];
 }
 
@@ -556,6 +822,7 @@ static void prepareStep(int step, int bpm) {
     if(engine==ENGINE_MELODY&&(step%PAT_LEN)==0&&step>0) melEng.phase=(melEng.phase+1)%PAT_LEN;
     // Turing: every pass through the loop may flip bits (ENERGY = how likely)
     if(engine==ENGINE_TURING&&(step%PAT_LEN)==0){ if(tmSkip) tmSkip=false; else { tmMutate(); renderEngine(); } }
+    if((step%16)==0) tailUpdate(currentBpm);      // the tail follows the pattern and the BPM, bar by bar
     int idx=playIndex(step,melEng.phase);
     if(engine==ENGINE_DRUMS||isPolyEngine(engine)){   // drums / chords: the MIDI task plays them itself
         StepEvent dev;memset(&dev,0,sizeof(dev));dev.idx=(int8_t)idx;
@@ -567,6 +834,7 @@ static void prepareStep(int step, int bpm) {
     ev.idx=(int8_t)idx;
     if(engine==ENGINE_ML185&&s->stage==ST_SKIP){portENTER_CRITICAL_SAFE(&timerMux);memcpy(&nextEvent,&ev,sizeof(StepEvent));portEXIT_CRITICAL_SAFE(&timerMux);return;}
     ev.trigger=(s->velocity>0);
+    if(engine==ENGINE_ML185 && ev.trigger){ if(!mlProbPlays(idx)) ev.trigger=false; else ev.ratchet=mlRatchet(idx); }
     if(ev.trigger){
         ev.note=s->note;ev.velocity=s->velocity;ev.glide=s->glide;ev.microOffUs=(int32_t)s->microUs*100;
         ev.gate=s->gate?s->gate:gateTicks();
@@ -580,7 +848,9 @@ static void prepareStep(int step, int bpm) {
         ev.hold=(n->velocity>0&&n->glide>0&&!nextSkip);
         bool accent=(engine==ENGINE_ACID||engine==ENGINE_ELECTRO)?(s->velocity>=110):(idx%4==0);   // 303 / electro accents open the filter
         timbre.compute(energy,s->velocity,accent,engine);timbre.applySafety();
-        ev.ccCutoff=(uint8_t)constrain(timbre.cutoff,0,127);ev.ccEmphasis=(uint8_t)constrain(timbre.emphasis,0,127);
+        ev.ccCutoff=(uint8_t)constrain(timbre.cutoff,0,127);
+        if(shrubTarget()){ ev.ccCutoff=shrubCutCC(accent); poly::lastCut=ev.ccCutoff; }   // SHRUB: on the part's harmonic, energy and accent in semitones
+        ev.ccEmphasis=(uint8_t)constrain(timbre.emphasis,0,127);
         ev.ccContour=(uint8_t)constrain(timbre.contour,0,127);ev.ccAttack=(uint8_t)constrain(timbre.flt1Attack,0,127);
         ev.ccDecay=(uint8_t)constrain(timbre.flt1Decay,0,127);ev.ccSustain=(uint8_t)constrain(timbre.flt1Sustain,0,127);
         ev.ccMod=(uint8_t)constrain(timbre.xmod,0,127);ev.ccNoise=(uint8_t)constrain(timbre.noise,0,127);

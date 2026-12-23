@@ -20,8 +20,26 @@
 // Order = keys 1..9, then 0
 enum Engine     { ENGINE_MELODY, ENGINE_BASS, ENGINE_ML185, ENGINE_ACID, ENGINE_ELECTRO, ENGINE_TURING,
                   ENGINE_ARP, ENGINE_STABS, ENGINE_PAD, ENGINE_DRUMS, ENGINE_COUNT };
+// Engine parameters on Z (the main one), X and C (the extras); the same order on the
+// screen's key map. Scale always takes the next free key.
+enum EngPar : uint8_t { EP_NONE, EP_SCALE, EP_BSTYLE, EP_ELSTYLE, EP_TRANGE, EP_ARPFIG, EP_ARPRATE,
+                        EP_STBCOL, EP_PADSCENE, EP_PADENTRY, EP_185MODE, EP_GENRE, EP_CPLX, EP_185LEN, EP_185FX, EP_GCHAOS };
+static const char* const EP_NAMES[] = {"", "SCALE", "STYLE", "STYLE", "RANGE", "FIGURE", "RATE",
+                                       "COLOR", "SCENE", "ENTRY", "MODE", "GENRE", "CPLX", "LENGTH", "PROB/RAT", "CHAOS"};
+static const uint8_t ENG_PARAMS[10][3] = {          // Z, X, C
+    {EP_SCALE,    EP_NONE,     EP_NONE },        // MELODY
+    {EP_BSTYLE,   EP_SCALE,    EP_NONE },        // BASS
+    {EP_185MODE,  EP_SCALE,    EP_185FX },       // ML-185: Z RAW / SCALE / GATE, X scale, C PROB / RATCH (Shift+C length)
+    {EP_SCALE,    EP_NONE,     EP_NONE },        // ACID
+    {EP_ELSTYLE,  EP_SCALE,    EP_NONE },        // ELECTRO
+    {EP_TRANGE,   EP_SCALE,    EP_NONE },        // TURING
+    {EP_ARPFIG,   EP_ARPRATE,  EP_SCALE},        // ARP
+    {EP_STBCOL,   EP_SCALE,    EP_NONE },        // STABS
+    {EP_PADSCENE, EP_PADENTRY, EP_SCALE},        // PAD
+    {EP_GENRE,    EP_CPLX,     EP_GCHAOS},       // DRUMS (GRIDS: X = MAP / EUCLID, C = chaos)
+};
 static inline bool isPolyEngine(int e){ return e == ENGINE_STABS || e == ENGINE_PAD; }
-static inline bool is64Engine(int e){ return e == ENGINE_ARP || isPolyEngine(e) || e == ENGINE_DRUMS; }   // 4-bar patterns
+static inline bool is64Engine(int e){ return e == ENGINE_ARP || isPolyEngine(e) || e == ENGINE_DRUMS || e == ENGINE_ML185; }   // 4-bar patterns
 enum Scale      { SC_MINOR, SC_DORIAN, SC_PENTA, SC_TECHNO, SC_COUNT };
 enum BassGen    { BG_TECHHOUSE, BG_DEEPHOUSE, BG_TECHNO, BG_COUNT };
 enum Stage      { ST_PLAY, ST_REST, ST_SLIDE, ST_SKIP };
@@ -49,6 +67,7 @@ struct StepEvent {
     int8_t  idx;    // pattern index of this step (for UI cursor)
     uint8_t gate;   // gate length in clock ticks (NoteOff after N ticks)
     bool    hold;   // next step slides into this one: keep note on (legato)
+    uint8_t ratchet;// ML-185: 2 or 3 hits inside this 16th (0 = one)
 };
 
 struct ScaleDef { const int* iv; int len; };
@@ -74,7 +93,7 @@ struct SlewLimiter {
     }
 };
 
-struct KeyState { char code; bool curr,prev,pressed,held; uint32_t holdStart; };
+struct KeyState { char code; bool curr,prev,pressed,held,released; uint32_t holdStart; };
 
 // ─────────────────────────────────────────────────────────────────
 // CONSTANTS
@@ -112,6 +131,7 @@ struct KeyState { char code; bool curr,prev,pressed,held; uint32_t holdStart; };
 #ifndef KEY_ENTER
 #define KEY_ENTER      0x28
 #endif
+#define KEY_OPT_RAW ((char)0x00)   // Opt's code in the Cardputer key map (KEY_OPT; no other key has 0 on the first layer)
 #ifndef KEY_TAB
 #define KEY_TAB    0x2B   // M5Cardputer Keyboard_def.h value
 #endif
@@ -265,7 +285,7 @@ static bool euclidHit(int s, int h, int l) {
 // ─────────────────────────────────────────────────────────────────
 
 struct InputSys {
-    KeyState k[32]; int n;
+    KeyState k[40]; int n;
     bool modShift, modCtrl, modFn;
     uint32_t rUp,rDn,rLt,rRt,rBU,rBD,rOU,rOD;
     void init() {
@@ -274,9 +294,9 @@ struct InputSys {
         char t[]={' ','v','b','f','c','z','x','e','m','r','o',
                   '1','2','3','4','5','6','7','8','9','0',
                   BTN_UP,BTN_DOWN,BTN_LEFT,BTN_RIGHT,'[',']','-','=',
-                  (char)KEY_TAB,(char)KEY_ENTER};
+                  (char)KEY_TAB,(char)KEY_ENTER,'a','s','d','l',KEY_OPT_RAW,'p','i'};
         n=sizeof(t);
-        for(int i=0;i<n&&i<32;i++) k[i].code=t[i];
+        for(int i=0;i<n&&i<40;i++) k[i].code=t[i];
     }
     // Reads the PHYSICAL keys (the key map's first layer). isKeyPressed('1') fails
     // while Shift/Ctrl are held, because the library then reports '!' (second layer):
@@ -293,6 +313,7 @@ struct InputSys {
             k[i].curr=down[(uint8_t)k[i].code];
             k[i].pressed=k[i].curr&&!k[i].prev;
             k[i].held=k[i].curr;
+            k[i].released=!k[i].curr&&k[i].prev;
             if(k[i].pressed) k[i].holdStart=now;
         }
     }
@@ -300,6 +321,14 @@ struct InputSys {
     bool pressed(char c) const {
         for(int i=0;i<n;i++) if(k[i].code==c) return k[i].pressed;
         return false;
+    }
+    bool released(char c) const {
+        for(int i=0;i<n;i++) if(k[i].code==c) return k[i].released;
+        return false;
+    }
+    uint32_t heldFor(char c, uint32_t now) const {       // ms the key has been down, 0 = up
+        for(int i=0;i<n;i++) if(k[i].code==c) return k[i].curr ? now-k[i].holdStart : 0;
+        return 0;
     }
     bool repeat(char c, uint32_t *t, uint32_t now,
                 uint32_t initMs=300, uint32_t intMs=45) {
@@ -350,10 +379,16 @@ static TimbreState timbre;
 static volatile Engine  engine     = ENGINE_BASS;
 static Scale   curScale   = SC_MINOR;
 static BassGen curBassGen = BG_TECHHOUSE;
-static bool    ml185_legacy = false;
+// ML-185 output mode (Z): the pattern is always written RAW (chromatic, root + 0..24);
+// SCALE moves every note to the nearest note of the scale, GATE lets through only the
+// notes already in it and cuts the rest (a rest). Switching never rewrites the pattern.
+enum { M185_RAW, M185_SCALE, M185_GATE, M185_N };
+static uint8_t ml185Mode = M185_SCALE;
+static const char* const M185_NAMES[M185_N] = {"RAW", "SCALE", "GATE"};
 static int     rootNote   = 36;
 static int     energy     = 20;
 static int     rawEnergy  = 20;
+static volatile uint16_t energyHand = 0;   // counts energy moves by hand (Up / Down, tilt): manual mode sends the cutoff only for these
 static uint8_t elStyle    = 0;      // Electro: DREX / ROBO / BRKS
 
 static volatile bool trigFresh=false, trigFlux=false, trigPhaseReset=false, trigRegen=false;
@@ -363,7 +398,7 @@ static volatile int8_t uiStepIdx=-1;   // pattern index of the step that last so
 static int8_t   loadArm=-1;            // Ctrl+1..8 armed this slot: Enter loads it
 static uint32_t loadArmT=0;
 static int8_t   lastSaved=-1;          // for the SAVED n message
-static volatile bool isPlaying=false, isMuteAll=false, isMuteCC=false;
+static volatile bool isPlaying=false, isMuteAll=false, isMuteCC=true;   // boots in MANUAL: no automation until I (or Fn+M) turns it on
 static volatile int16_t latencyComp=0;
 
 static portMUX_TYPE timerMux=portMUX_INITIALIZER_UNLOCKED;
@@ -416,9 +451,31 @@ static int uiPB=-1,uiPS=-1,uiPE=-1,uiPR=-1,uiPL=999,uiMode=-1,uiProf=-1;
 // everything else stays on DIN; clock / start / stop go to both.
 #define BUS_DIN 1
 #define BUS_USB 2
+#define BUS_BLE 4
 enum OutMode : uint8_t { OUT_DIN = 0, OUT_USB = 1 };
 static volatile uint8_t outMode = OUT_DIN;
+// GO menu settings (se02cfg: "led", "bri"), written when stopped
+static constexpr int BRI_N = 5; static const uint8_t BRI[BRI_N] = {40, 80, 128, 190, 255};   // display backlight levels
+// LED: OFF / ON. On Cardputer-ADV the LED's power comes from GPIO38, the backlight's PWM
+// pin (256 Hz): under 100 % the LED loses power on every PWM low and forgets its colour.
+// A faster PWM (40 kHz, v22) kills the backlight driver below 100 %, so with LED ON the
+// screen goes to full while the LED has something to show, and back afterwards.
+enum { LED_OFF, LED_ON, LED_MODES };
+static uint8_t ledMode = LED_ON; static int briLvl = 2; static bool cfgDirty = false;
+static bool ledShowing = false;     // the LED has something to show (tilt, Bluetooth, test flash)
+static uint32_t ledTestUntil = 0;   // a short white LED flash: at power-on and when LED is switched on, to show it works
+// SHRUB preset window (P): the preset chosen (Program Change 0..127 = SHRUB 001..128),
+// sent by the MIDI task when pcPending >= 0. Kept in se02cfg "pst".
+static int shrubPreset = 0;
+static volatile int16_t pcPending = -1;
+struct GridsSave { uint8_t x, y, chaos, euclid, len[3]; };   // GRIDS' map point in a slot (its own key, gd_n)
+static bool tiltOn = false;                          // Opt: tilt sets energy (Cardputer-ADV IMU)
+static bool grooveMode = false;                     // boot option 3: SHRUB groovebox (Groove.h)
+static volatile bool lfoSync = false;               // SHRUB LFO1 in BPM (sync) mode: Fn+L, kept in flash
 static void (*usbOut)(uint8_t, uint8_t, uint8_t, uint8_t) = nullptr;   // set when USB mode starts
+static void (*bleOut)(uint8_t, uint8_t, uint8_t, uint8_t) = nullptr;   // set when Bluetooth MIDI starts (BleMidi.h)
+static volatile bool bleLink = false;     // a BLE-MIDI device is connected and ready
+static volatile uint8_t bleRoute = 0;     // 0: FM-1 traffic goes to BLE instead of USB/DIN, 1: to BLE as well
 
 static inline void mWait(int n){while(MIDI_SERIAL.availableForWrite()<n) delayMicroseconds(10);}
 
@@ -449,14 +506,22 @@ static volatile uint32_t jitMaxUs = 0, jitAvgUs = 0, noteLagMaxUs = 0;
 // USB first: it is not slowed down by the DIN UART
 static inline void midiSend(uint8_t bus, uint8_t st, uint8_t d1, uint8_t d2, uint8_t n){
     if((bus & BUS_USB) && usbOut) usbOut(st, d1 & 0x7F, d2 & 0x7F, n);
+    if((bus & BUS_BLE) && bleOut) bleOut(st, d1 & 0x7F, d2 & 0x7F, n);
     if(bus & BUS_DIN) dinSend(st, d1, d2, n);
 }
-static inline uint8_t synthBus(){
-    if(outMode == OUT_DIN) return BUS_DIN;
-    return (PROFILES[activeProfile].flags & PF_USB) ? BUS_USB : BUS_DIN;
+// Where the FM-1's traffic goes (SHRUB profiles, drums, the groovebox, clock): USB in USB mode,
+// DIN otherwise; with a Bluetooth MIDI device connected, to it instead (or as well: bleRoute 1)
+static inline uint8_t fm1Bus(){
+    uint8_t b = (outMode == OUT_USB) ? BUS_USB : BUS_DIN;
+    if(bleLink) b = bleRoute ? (uint8_t)(b | BUS_BLE) : (uint8_t)BUS_BLE;
+    return b;
 }
-static inline uint8_t clockBus(){ return outMode == OUT_USB ? (BUS_DIN | BUS_USB) : BUS_DIN; }
-static inline uint8_t drumBus() { return outMode == OUT_USB ? BUS_USB : BUS_DIN; }
+static inline uint8_t synthBus(){
+    if(PROFILES[activeProfile].flags & PF_USB) return fm1Bus();
+    return BUS_DIN;
+}
+static inline uint8_t clockBus(){ return (uint8_t)(BUS_DIN | fm1Bus()); }
+static inline uint8_t drumBus() { return fm1Bus(); }
 
 static void mCC(uint8_t cc, uint8_t val){if(cc>=CC_CACHE_SIZE)return; /* CC_NONE */ val&=0x7F;if(ccCache[cc]==val)return;midiSend(synthBus(),0xB0|midiCh(),cc,val,3);ccCache[cc]=val;}
 static void mNoteOn(uint8_t n, uint8_t v){midiSend(synthBus(),0x90|midiCh(),n,v,3);}

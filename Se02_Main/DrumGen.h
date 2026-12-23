@@ -36,11 +36,12 @@ static const int     LEN = 64;         // 4 bars of 16ths (globalStep range)
 enum Voice { V_K1, V_K2, V_SD1, V_CLAP, V_SD2, V_LTOM, V_CHAT, V_HTOM, V_COW, V_FMP, V_OHAT, V_RIM, V_N };
 static const char* const VOICE_NAMES[V_N] = {"KICK1","KICK2","SNR1","CLAP","SNR2","LTOM","CHAT","HTOM","COWB","FMPRC","OHAT","RIM"};
 
-// Level CC per voice: OFF. The SHRUB guide sets drum levels only on the DRUMS page and
-// lists CC 20-31 as the synth's oscillator controls (WT POS, warp, level, sub, noise,
-// detune, blend, filter mix), so these would move the synth when IN CH is OMNI.
-// Put real numbers here (0 = not sent) once a drum-level CC is confirmed on the unit.
-static const uint8_t LEVEL_CC[V_N] = {0,0,0,0,0,0,0,0,0,0,0,0};
+// Level CC per voice: SHRUB release notes V1.93/V1.94: CC 20-31 on DRUM CH set the 12 drum
+// mix levels; since V2.23 the drum channel is isolated, so they never reach the synth.
+// The notes name the slots BD SD CP LT MT HT CH OH RD CR CB CL, an older voice list than the
+// guide's (V2.58) table, so the order below is the guide's table. If a level lands on the
+// wrong drum, reorder this array; 0 = not sent.
+static const uint8_t LEVEL_CC[V_N] = {20,21,22,23,24,25,26,27,28,29,30,31};
 
 // The 4 sound knobs of each voice (guide): K TRANS PITCH BEND DECAY, SNARE TUNE
 // SNAP FM/RING DECAY, CLAP SPREAD TONE CRISP DECAY, TOM TUNE BEND SHELL DECAY,
@@ -59,7 +60,7 @@ static const Addr KNOB_ADDR[V_N][4] = {};   // all {0,0} = not sent
 enum { L_BD, L_SD, L_CP, L_CH, L_OH, L_TM, L_RS, L_CB, L_N };
 
 enum { DM_HOUSE, DM_DEEP, DM_MICRO, DM_TECHHOUSE, DM_TECHNO, DM_DETROIT, DM_DUBTECH, DM_HYPNO,
-       DM_HARD, DM_ELECTRO, DM_EBM, DM_ITALO, DM_BREAKS, DM_UKG, DM_DNB, DM_IDM };
+       DM_HARD, DM_ELECTRO, DM_EBM, DM_ITALO, DM_BREAKS, DM_UKG, DM_DNB, DM_IDM, DM_GRIDS };
 static const char* const MAP[][L_N] = {
     {"X...8...X...8...", "", "....9.......9...", "7.3.7.3.7.3.7.3.", "..8...8...8...8.", "", ".......2......3.", ""},
     {"X...8...X...8..2", "", "....7.......7...", ".37..37..37..37.", "..8...8...8...8.", "", "...2......4.....", ""},
@@ -80,6 +81,11 @@ static const char* const MAP[][L_N] = {
 };
 static const char* const HAT_POOL[8] = {"7.7.7.7.7.7.7.7.", "7373737373737373", "..8...8...8...8.", "7.7.7.7.7.7.77.7",
                                         "7.37.37.37.37.3.", "8.5.8.5.8.5.8.55", "7..7..7.7..7..7.", "6666666666666666"};
+// Which of the hat pool each genre may draw (bits 0..7): a straight house or techno groove
+// doesn't get the tresillo or the shuffled hat, garage and micro do (was: any genre, any hat).
+static const uint8_t HAT_OK[16] = {
+    0x27, 0x15, 0x50, 0xA6, 0x86, 0xA2, 0x05, 0x82,    // HOUSE DEEP MICRO TECHH TECHN DTRT DUBT HYPNO
+    0x82, 0x0B, 0x85, 0x8B, 0x29, 0x54, 0x29, 0xFF };  // HARD ELCTR EBM ITALO BRKS UKG DNB IDM
 static const char* const OH_POOL[6] = {"", "..7...7...7...7.", "......7.......7.", "..............7.", "..7.......7.....", "...7...7...7...7"};
 static const char* const RS_POOL[6] = {"", "...5......5.....", ".4....4.4....4..", "......5.....5...", "..5...5...5...5.", "...3..3....3..3."};
 static const char* const CB_POOL[4] = {"", "5..5..5...5.5...", "......4.......4.", "2.2.2.2.2.2.2.2."};
@@ -119,7 +125,9 @@ static const Genre GENRES[] = {
     {"UKG",   DM_UKG,       KIT_909,    2, HC_GARAGE,  FL_KICK16, 128,134},
     {"DNB",   DM_DNB,       KIT_BREAKS, 2, HC_FLAT,    FL_LINEAR, 170,176},
     {"IDM",   DM_IDM,       KIT_CLICK,  2, HC_FLAT,    FL_KICK16,  86,140},
+    {"GRIDS", DM_GRIDS,     KIT_909,    0, HC_FLAT,    FL_NONE,   120,135},
 };
+static const int GENRE_GRIDS = 16;
 static const int GENRE_N = (int)(sizeof(GENRES)/sizeof(GENRES[0]));
 
 // ─────────────────────────────────────────────────────────────────
@@ -240,6 +248,83 @@ static void computeKit(int energy){
 // THE GENERATOR (JIANT gen_drums / gen_drums_idm, hash-stable)
 // ─────────────────────────────────────────────────────────────────
 
+// ─────────────────────────────────────────────────────────────────
+// GRIDS: Mutable Instruments Grids (Emilie Gillet, GPL-3.0-or-later), its tables and
+// map logic as Hortator (DEADACTIVE) ported them to C. A 5 x 5 map of 25 drum patterns
+// (kick, snare, hats; 32 steps = one bar of 32nds, every step a level 0..255): X / Y
+// pick a point and the pattern is mixed from the four nodes around it; a step hits when
+// its level clears the channel's FILL (here from energy), with an accent above 192;
+// CHAOS lifts the levels by a random amount each bar. EUCLID: each channel its own
+// length (1..32 sixteenths) and fill, from Grids' Euclidean table.
+// Here: a bar is 16 sixteenths, so Grids' even steps; an odd 32nd that hits on the hats
+// becomes a 2-hit roll inside the 16th. The hats' accents play the open hat.
+// ─────────────────────────────────────────────────────────────────
+}   // namespace drm
+#include "GridsTables.h"
+namespace drm {
+static uint8_t gx = 64, gy = 64, gChaos = 0;     // 0..127, like Grids' knobs
+static bool    gEuclid = false;
+static uint8_t gLen[3] = {16, 16, 16};
+static const uint8_t GRIDS_XY[5][5] = {          // drum_map[x][y]: node numbers
+    {10, 8, 0, 9, 11}, {15, 7, 13, 12, 6}, {18, 14, 4, 5, 3}, {23, 16, 21, 1, 2}, {24, 19, 17, 20, 22} };
+static inline uint32_t gByte(int v){ v = constrain(v, 0, 127); return (uint32_t)v * 2u + ((uint32_t)v >> 6); }
+static inline uint32_t gMix(uint32_t a, uint32_t b, uint32_t bal){ return (a * (255u - bal) + b * bal) >> 8; }
+static uint32_t gLevel(uint32_t step, uint32_t ch, uint32_t x, uint32_t y){
+    uint32_t i = x >> 6, j = y >> 6, off = ch * 32u + (step & 31u), xb = (x << 2) & 255u, yb = (y << 2) & 255u;
+    if(i > 3) i = 3; if(j > 3) j = 3;
+    const uint8_t *a = grids::GRIDS_NODE[GRIDS_XY[i][j]],     *b = grids::GRIDS_NODE[GRIDS_XY[i + 1][j]];
+    const uint8_t *c = grids::GRIDS_NODE[GRIDS_XY[i][j + 1]], *d = grids::GRIDS_NODE[GRIDS_XY[i + 1][j + 1]];
+    return gMix(gMix(a[off], b[off], xb), gMix(c[off], d[off], xb), yb);
+}
+// The channel's FILL from energy (0..100): the kick fills first, then the hats, then the snare.
+// Energy 50 sits where Grids' FILL knobs usually sit (kick ~80, snare ~65, hats ~73 of 127);
+// EUCLID counts hits, so it gets a gentler curve (energy 50: ~4 kicks, ~3 snares a bar).
+static inline int gFill(int energy, int ch){
+    static const int OFF[3] = {16, 0, 8}, EOFF[3] = {4, 0, 14};
+    return gEuclid ? constrain(energy * 6 / 10 + EOFF[ch], 0, 127) : constrain(20 + energy * 9 / 10 + OFF[ch], 0, 127);
+}
+static void genGrids(int energy){
+    static const uint8_t LANE[3] = {L_BD, L_SD, L_CH};
+    const uint32_t x = gByte(gx), y = gByte(gy);
+    for(int i = 0; i < LEN; i++){
+        uint32_t bar = (uint32_t)i / 16u, s = (uint32_t)i % 16u;
+        uint32_t h = 0, ac = 0; int vel = 90; bool flam = false;
+        for(uint32_t ch = 0; ch < 3; ch++){
+            uint32_t thr = (~gByte(gFill(energy, ch))) & 255u;
+            bool hit = false, acc = false;
+            if(gEuclid){
+                uint32_t len = gLen[ch] ? gLen[ch] : 16, pos = (uint32_t)i % len;
+                uint32_t dens = gByte(gFill(energy, ch)) >> 3;
+                hit = (grids::GRIDS_EUCLID[(len - 1u) * 32u + dens] >> pos) & 1u;
+                acc = hit && pos == 0;
+            } else {
+                uint32_t p = (gByte(gChaos) >> 2) * HR(bar, ch, 61, 0, 255) >> 8;   // the bar's chaos for this channel
+                uint32_t lv = gLevel(s * 2u, ch, x, y); lv = lv < 255u - p ? lv + p : 255u;
+                hit = lv > thr; acc = hit && lv > 192u;
+                if(hit && ch == 0) vel = 96 + (int)(lv >> 3) / 2;
+                if(ch == 2){                                       // the odd 32nd after it: a hat flam
+                    uint32_t lo = gLevel(s * 2u + 1u, ch, x, y); lo = lo < 255u - p ? lo + p : 255u;
+                    flam = lo > thr;
+                }
+            }
+            if(!hit) continue;
+            int lane = LANE[ch];
+            if(ch == 2 && acc && (s % 4u) == 2u) lane = L_OH;      // an accented off-beat hat: the open hat
+            h |= 1u << lane; if(acc) ac |= 1u << lane;
+        }
+        if(!h) continue;
+        DStep &st = pat[i];
+        st.hit = (uint8_t)h; st.acc = (uint8_t)ac; st.vel = (uint8_t)constrain(vel, 70, 127);
+        if(flam && (h & (1u << L_CH))) roll(i, L_CH, 2);
+    }
+}
+// V on GRIDS: somewhere new on the map (and, in EUCLID, new lengths)
+static void gridsThrow(){
+    gx = (uint8_t)(esp_random() % 128); gy = (uint8_t)(esp_random() % 128);
+    static const uint8_t LENS[] = {16, 16, 12, 14, 15, 10, 9, 7, 11, 13, 5};
+    gLen[0] = 16; gLen[1] = LENS[esp_random() % 11]; gLen[2] = LENS[esp_random() % 11];
+}
+
 static void genIdm(int energy){
     int kb = HR(1,0,1,3,6), ks = HR(1,0,2,2,4), kh = HR(1,0,3,7,13), rot = HR(1,0,4,0,7);
     int a = 60;
@@ -264,9 +349,13 @@ static void generate(int energy /*0..100*/){
     // the throw's own top end and kit voices (pool stream: Flux rerolls only this)
     pq = poolSeed ? poolSeed : 1u; pr(); pr();
     const char* map[L_N];
-    for(int l = 0; l < L_N; l++) map[l] = MAP[g.map][l];
-    if(g.map != DM_IDM){
-        if(pr() % 100 < 50) map[L_CH] = HAT_POOL[pr() % 8];
+    for(int l = 0; l < L_N; l++) map[l] = MAP[g.map == DM_GRIDS ? DM_TECHNO : g.map][l];   // GRIDS writes its own lanes
+    if(g.map != DM_IDM && g.map != DM_GRIDS){
+        if(pr() % 100 < 50){                                  // a pool hat, if the genre takes it
+            uint8_t okm = HAT_OK[genre & 15]; int pick = (int)(pr() % 8);
+            for(int k = 0; k < 8 && !(okm & (1u << pick)); k++) pick = (pick + 1) % 8;
+            if(okm & (1u << pick)) map[L_CH] = HAT_POOL[pick];
+        }
         if(pr() % 100 < 40) map[L_OH] = OH_POOL[pr() % 6];
         if(pr() % 100 < 35) map[L_RS] = RS_POOL[pr() % 6];
         if(pr() % 100 < 18) map[L_CB] = CB_POOL[pr() % 4];
@@ -276,10 +365,14 @@ static void generate(int energy /*0..100*/){
     computeKit(energy);
 
     if(g.map == DM_IDM){ genIdm(energy); return; }
+    if(g.map == DM_GRIDS){ genGrids(energy); return; }
 
     static const int8_t OFF[L_N] = {40, 20, 20, 0, 0, -20, -20, -20};
     const int a = 60;                                        // JIANT's drum amount
-    uint32_t dens = (uint32_t)constrain(40 + a * 2 + (energy - 50) / 2, 20, 255);
+    // Energy sweeps the density wide enough to hear: at 0 only the strong levels (kick, the
+    // backbeat, the main hats), at 100 nearly every level. (Was (energy-50)/2: below ~40
+    // nothing changed, so tilting the Cardputer upright did little to the drums.)
+    uint32_t dens = (uint32_t)constrain(40 + a * 2 + (energy - 50) * 6 / 5, 20, 255);
     uint32_t chaos = (uint32_t)complexity * 40u / 100u;
     uint32_t ng = (g.ghosts * (uint32_t)a + 50u) / 100u + (complexity > 60 ? 1u : 0u);
     const uint8_t *cell = HAT_CELL[g.hats];
@@ -298,7 +391,8 @@ static void generate(int energy /*0..100*/){
             int32_t d = (int32_t)dens + OFF[l];
             uint32_t lim = (uint32_t)constrain(d, 0, 255);
             if(lv <= 255u - lim) continue;
-            if(l >= L_CH && lv < 230u && (H(i, l, 21) % 100u) >= 55u + (uint32_t)a * 45u / 100u) continue;   // hats/perc thinned
+            if(l >= L_CH && lv < 230u && !((l == L_CH || l == L_OH) && p % 2u == 0u)
+               && (H(i, l, 21) % 100u) >= 55u + (uint32_t)a * 45u / 100u) continue;   // perc and off-8th hats thinned; the 8th grid stays steady
             h |= 1u << l;
             if(lv >= 230u) acc |= 1u << l; else { lvSum += lv; lvN++; }
             if(l < L_CH || l > L_OH) hatOnly = false;
@@ -322,6 +416,8 @@ static void generate(int energy /*0..100*/){
         }
     } else if(energy < 34){                                  // the room: half the open hats and percussion gone
         for(int i = 0; i < LEN; i++){
+            // closed hats: the 16ths go under 34, the off-beats too under 15 (quarters stay)
+            if((pat[i].hit & (1u << L_CH)) && (i % 2 || (energy < 15 && i % 4))){ pat[i].hit &= (uint8_t)~(1u << L_CH); pat[i].acc &= pat[i].hit; }
             if(!(pat[i].hit & 0xD0u) || !HP(i,0,23,50)) continue;
             pat[i].hit &= (uint8_t)~0xD0u; pat[i].acc &= pat[i].hit;
         }
@@ -380,6 +476,10 @@ static void generate(int energy /*0..100*/){
             default: break;
         }
     }
+    // SHRUB's closed hat chokes the open one: both on one step = an open hat cut to a click.
+    // The open hat wins (it's the accent of that step).
+    for(int i = 0; i < LEN; i++)
+        if((pat[i].hit & (1u << L_CH)) && (pat[i].hit & (1u << L_OH))){ pat[i].hit &= (uint8_t)~(1u << L_CH); pat[i].acc &= pat[i].hit; }
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -388,8 +488,8 @@ static void generate(int energy /*0..100*/){
 
 static inline int energy100(){ return constrain(rawEnergy * 100 / 127, 0, 100); }
 static void regen()  { generate(energy100()); }                        // same groove, new energy/complexity/genre
-static void fresh()  { seed = esp_random(); poolSeed = esp_random(); generate(energy100()); }
-static void flux()   { poolSeed = esp_random(); generate(energy100()); } // new top end + kit, same kick/snare
+static void fresh()  { seed = esp_random(); poolSeed = esp_random(); if(genre == GENRE_GRIDS) gridsThrow(); generate(energy100()); }
+static void flux()   { if(genre == GENRE_GRIDS) seed = esp_random(); else poolSeed = esp_random(); generate(energy100()); } // new top end + kit, same kick/snare (GRIDS: new chaos)
 static int  hits()   { int n = 0; for(int i = 0; i < LEN; i++) if(pat[i].hit) n++; return n; }
 
 // ── MIDI out (MIDI task only) ──

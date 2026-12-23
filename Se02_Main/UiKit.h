@@ -52,24 +52,27 @@ static void badge(int x, int y, int w, const char* s){
 
 // ── Header ──
 // badge = engine name, left = synth/channel, right flags handled by caller args
-// Battery: 12x7 outline, 1 px nub, fill in 10 steps; under 10% an empty body with a '!' look (no fill)
+// Battery: frame 15x8 plus a tip, three white sections inside (one per third of charge).
+// Below 20 % the frame and tip turn red, so a low battery is seen at a glance.
 static void battery(int x, int y, int pct){
-    sprite.drawRect(x, y, 12, 7, FG);
-    sprite.fillRect(x + 12, y + 2, 1, 3, FG);
-    int f = (pct * 10 + 50) / 100; if(f > 10) f = 10;
-    if(pct < 10) sprite.fillRect(x + 5, y + 2, 2, 3, FG);          // nearly empty: a dot in the middle
-    else if(f > 0) sprite.fillRect(x + 1, y + 1, f, 5, FG);
+    bool low = pct < 20;
+    uint16_t fr = low ? C_RED : FG;
+    sprite.drawRect(x, y, 15, 8, fr);
+    if(low) sprite.drawRect(x + 1, y + 1, 13, 6, fr);          // double red frame
+    sprite.fillRect(x + 15, y + 2, 2, 4, fr);
+    int n = pct >= 67 ? 3 : pct >= 34 ? 2 : pct >= 10 ? 1 : 0;
+    for(int k = 0; k < n; k++) sprite.fillRect(x + 2 + k * 4, y + 2, 3, 4, FG);
 }
 
 static void header(const char* eng, const char* left, int bpm, bool playing,
-                   bool muteAll=false, bool muteCC=false, const char* extra=nullptr){
+                   bool muteAll=false, bool autoOn=false, const char* extra=nullptr){
     badge(0, 0, 26, eng);
     text(31, 2, left);
     if(extra) text(150, 2, extra, 1, FG, TR_DATUM);
     int fx = 156;
-    if(muteCC){ badge(fx, 0, 9, "A"); fx += 11; }
+    if(autoOn){ badge(fx, 0, 9, "A"); fx += 11; }   // A = automation is running
     if(muteAll){ badge(fx, 0, 9, "M"); }
-    if(batPct >= 0) battery(182, 2, batPct);
+    if(batPct >= 0) battery(177, 2, batPct);
     char b[12]; snprintf(b, sizeof(b), "%d.0", bpm);     // Digitakt shows tempo as 124.0
     text(228, 2, b, 1, FG, TR_DATUM);
     // play / stop icon at the far right

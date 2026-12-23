@@ -13,9 +13,20 @@
 //   Fn+[ ] latency   Fn+R latency 0   Fn+M CC mute
 // =============================================================================
 
+// Bluetooth MIDI needs the NimBLE-Arduino library (h2zero, Library Manager).
+// The Arduino IDE adds a library to the build only when it sees a plain
+// #include of it in the sketch, so it is included here. No library installed?
+// Set SE02_BLE to 0 and the rest builds without Bluetooth.
+#ifndef SE02_BLE
+#define SE02_BLE 1
+#endif
+#if SE02_BLE
+#include <NimBLEDevice.h>
+#endif
 #include "Definitions.h"
 #include "Sequencer.h"
 #include "UsbMidi.h"
+#include "BleMidi.h"
 #include "Interface.h"
 
 // =============================================================================
@@ -126,6 +137,7 @@ static void clkUpdate(int bpm){
 
 static int curNote  = -1;   // note currently sounding, -1 = none
 static int gateLeft = 0;    // ticks until NoteOff; 0 = no timer (held or silent)
+static uint8_t ratN = 0, ratVel = 0, ratGate = 0; static int ratNote = -1;   // ML-185 ratchet: hits in this 16th, their velocity and length
 
 static void noteOffCur(){
     if(curNote>=0){ mNoteOff((uint8_t)curNote); curNote=-1; }
@@ -146,6 +158,11 @@ static int  stepTick=0;                       // ticks since the last step
 static void ccQueueLoad(const StepEvent &ev){
     ccqN=0; ccqPos=0; ccqLoaded=true;
     if(!ev.trigger) return;
+    if(lineEngine() && (shrubTarget() || shrub303())){   // SHRUB: the preset stays, only cutoff and resonance move
+        const uint8_t cc[2]={pCutoff(),pRes()}, v[2]={ev.ccCutoff,ev.ccEmphasis};
+        for(int i=0;i<2;i++){ if(cc[i]>=CC_CACHE_SIZE) continue; ccqCC[ccqN]=cc[i]; ccqV[ccqN]=v[i]&0x7F; ccqN++; }
+        return;
+    }
     uint8_t con = (PROFILES[activeProfile].flags & PF_CONTOUR_CENTERED) ? (uint8_t)(64 + ev.ccContour/2) : ev.ccContour;
     const uint8_t cc[10]={pAttack(),pDecay(),pSustain(),pGlide(),pCutoff(),pRes(),pContour(),pMod(),pNoise(),pDelay()};
     const uint8_t v[10] ={ev.ccAttack,ev.ccDecay,ev.ccSustain,ev.glide,ev.ccCutoff,ev.ccEmphasis,con,ev.ccMod,ev.ccNoise,ev.ccDelay};
@@ -177,21 +194,33 @@ static inline void jitNote(){
 
 static void fireStep(StepEvent &ev){
     uiStepIdx=ev.idx;
+    ratN=0;                                   // a ratchet never runs into the next step
+    bool synMute=false, yield=false;
+    if(grooveMode){                           // groovebox: drums and bass on their own channels, then the synth part
+        int gs=globalStep&63;
+        grv::uiStep=gs;
+        if(grv::mute[grv::W_DRM]) drm::allOff(); else drm::fire(gs);
+        drmIdx=gs; drmTick=0;
+        grv::bassFire(gs);
+        synMute=grv::mute[grv::W_SYN];
+        yield=grv::synthYield(gs);
+    }
     if(engine==ENGINE_DRUMS){                 // SHRUB drums: every lane of the step, own channel
         noteOffCur();
         drm::fire(ev.idx); drmIdx=ev.idx; drmTick=0;
         return;
     }
-    if(drm::onMask) drm::allOff();            // left the drum engine mid-step
+    if(!grooveMode && drm::onMask) drm::allOff();   // left the drum engine mid-step
     if(isPolyEngine(engine)){                 // chords: the poly player, own NoteOff timers
         noteOffCur();
         if(isMuteAll){ poly::allOff(); return; }
+        if(synMute) return;                   // muted part: no new chord, the sounding ones finish
         poly::fire(ev.idx, energy);
         return;
     }
     if(poly::active()) poly::allOff();        // left a chord engine
     if(isMuteAll){ noteOffCur(); return; }
-    if(!ev.trigger){ if(gateLeft==0) noteOffCur(); return; }   // rest = silence, unless a long note is still in its gate
+    if(!ev.trigger || synMute || yield){ if(gateLeft==0) noteOffCur(); return; }   // rest = silence, unless a long note is still in its gate
 
     if(!ccqLoaded) ccQueueLoad(ev);           // (profile switched or first step: load now)
     ccQueueRun(99);                           // whatever the look-ahead didn't send yet
@@ -210,6 +239,8 @@ static void fireStep(StepEvent &ev){
     jitNote();
     curNote=ev.note;
     gateLeft = ev.hold ? 0 : ev.gate;   // hold: ring until next (sliding) step
+    ratNote = ev.note; ratN = ev.ratchet; ratVel = (uint8_t)(ev.velocity*3/4); ratGate = ev.ratchet ? (uint8_t)(6/ev.ratchet - 1) : 0;
+    if(ratN){ gateLeft = ratGate; }
 }
 
 // =============================================================================
@@ -221,12 +252,18 @@ static void fireStep(StepEvent &ev){
 
 static SavedState slotRam[8];   // slots saved while playing (bit set in slotDirty)
 static SavedState loadBuf;      // the slot waiting to be applied
+static grv::GrvState grvSlotRam[8], grvLoadBuf;
+static int8_t grvOctRam[8], grvOctLoad=0;
+static MlState mlSlotRam[8], mlLoadBuf; static bool mlLoadOk=false;
+static GridsSave gdSlotRam[8], gdLoadBuf; static bool gdLoadOk=false;
+static GridsSave gridsNow(){ GridsSave g{drm::gx, drm::gy, drm::gChaos, (uint8_t)drm::gEuclid, {drm::gLen[0], drm::gLen[1], drm::gLen[2]}}; return g; }   // ML-185 stages, their own key (mr_n)
+static inline const char* slotNs(){ return grooveMode ? "se02gb" : "se02v9"; }   // the groovebox keeps its own 8 slots
 
 static void captureState(SavedState &s){
     s.energy_s=rawEnergy; s.rootNote_s=rootNote; s.bpm_s=internalBpm;
     s.scale_s=(int8_t)curScale; s.engine_s=(int8_t)engine;
     s.bassGen_s=(int8_t)curBassGen; s.profile_s=(int8_t)activeProfile;
-    s.ml185_legacy_s=(int8_t)ml185_legacy;
+    s.ml185_legacy_s=(int8_t)(10+ml185Mode);          // 10+: the 3-way mode (older slots: 1 RAW / 0 SCALE)
     s.latency_s=latencyComp;
     memcpy(s.pat_s,pattern,sizeof(pattern));
     s.melStepsA=melEng.stepsA; s.melHitsA=melEng.hitsA;
@@ -242,12 +279,17 @@ static void captureState(SavedState &s){
 
 static void flashWriteSlot(int slot, const SavedState &s){
     char key[12]; snprintf(key,sizeof(key),"se_%d",slot);
-    prefs.begin("se02v9",false); prefs.putBytes(key,&s,sizeof(s)); prefs.end();
+    prefs.begin(slotNs(),false); prefs.putBytes(key,&s,sizeof(s));
+    snprintf(key,sizeof(key),"mr_%d",slot); prefs.putBytes(key,&mlSlotRam[slot],sizeof(mlSlotRam[slot]));
+    snprintf(key,sizeof(key),"gd_%d",slot); prefs.putBytes(key,&gdSlotRam[slot],sizeof(gdSlotRam[slot]));
+    if(grooveMode){ snprintf(key,sizeof(key),"gv_%d",slot); prefs.putBytes(key,&grvSlotRam[slot],sizeof(grv::GrvState));
+                    snprintf(key,sizeof(key),"go_%d",slot); prefs.putChar(key,grvOctRam[slot]); }
+    prefs.end();
 }
 
 // Stopped: straight to flash. Playing: RAM now, flash at Stop (shown as "SAVED n*").
 static void saveSlot(int slot){
-    captureState(slotRam[slot]);
+    captureState(slotRam[slot]); grvSlotRam[slot]=grv::g; grvOctRam[slot]=grv::bOct; mlSlotRam[slot]=ml; gdSlotRam[slot]=gridsNow();
     if(isPlaying || startPending) slotDirty |= (uint8_t)(1u<<slot);
     else { flashWriteSlot(slot, slotRam[slot]); slotDirty &= (uint8_t)~(1u<<slot); }
     saveFlash=true; saveTime=millis(); lastSaved=(int8_t)slot;
@@ -263,14 +305,23 @@ static void commitSaves(){
 
 // 0 ok, 1 empty, 2 saved by an older firmware (other size), 3 damaged
 static int readSlot(int slot, SavedState &s){
-    if(slotDirty & (1u<<slot)){ s=slotRam[slot]; return 0; }
+    if(slotDirty & (1u<<slot)){ s=slotRam[slot]; grvLoadBuf=grvSlotRam[slot]; grvOctLoad=grvOctRam[slot]; mlLoadBuf=mlSlotRam[slot]; mlLoadOk=true; gdLoadBuf=gdSlotRam[slot]; gdLoadOk=true; return 0; }
     char key[12]; snprintf(key,sizeof(key),"se_%d",slot);
     int r=1;
-    prefs.begin("se02v9",true);
+    prefs.begin(slotNs(),true);
     if(prefs.isKey(key)){
         if(prefs.getBytesLength(key)!=sizeof(s)) r=2;
         else if(prefs.getBytes(key,&s,sizeof(s))!=sizeof(s)) r=3;
         else r = (crc32_le(0,(uint8_t*)&s,sizeof(s)-4)==s.crc) ? 0 : 3;
+        { char mk[12]; snprintf(mk,sizeof(mk),"mr_%d",slot);
+          mlLoadOk = prefs.getBytesLength(mk)==sizeof(mlLoadBuf) && prefs.getBytes(mk,&mlLoadBuf,sizeof(mlLoadBuf))==sizeof(mlLoadBuf);
+          snprintf(mk,sizeof(mk),"gd_%d",slot);
+          gdLoadOk = prefs.getBytesLength(mk)==sizeof(gdLoadBuf) && prefs.getBytes(mk,&gdLoadBuf,sizeof(gdLoadBuf))==sizeof(gdLoadBuf); }
+        if(r==0 && grooveMode){
+            snprintf(key,sizeof(key),"gv_%d",slot);
+            if(prefs.getBytesLength(key)!=sizeof(grv::GrvState) || prefs.getBytes(key,&grvLoadBuf,sizeof(grv::GrvState))!=sizeof(grv::GrvState)) r=2;
+            snprintf(key,sizeof(key),"go_%d",slot); grvOctLoad=(int8_t)constrain((int)prefs.getChar(key,0),-2,2);
+        }
     }
     prefs.end();
     return r;
@@ -282,7 +333,7 @@ static void applyState(const SavedState &s){
     rootNote=s.rootNote_s; internalBpm=s.bpm_s; currentBpm=s.bpm_s;
     curScale=(Scale)s.scale_s; engine=(Engine)s.engine_s;
     curBassGen=(BassGen)s.bassGen_s; activeProfile=s.profile_s;
-    ml185_legacy=(bool)s.ml185_legacy_s;
+    ml185Mode = s.ml185_legacy_s>=10 ? (uint8_t)constrain(s.ml185_legacy_s-10,0,M185_N-1) : (s.ml185_legacy_s ? M185_RAW : M185_SCALE);
     latencyComp=s.latency_s;
     memcpy(pattern,s.pat_s,sizeof(pattern));
     melEng.stepsA=s.melStepsA; melEng.hitsA=s.melHitsA;
@@ -292,9 +343,17 @@ static void applyState(const SavedState &s){
     melEng.sanitize();
     memcpy(bassEnd,s.bassEnd_s,sizeof(bassEnd)); bassEndOn=s.bassEndOn_s; bassRiff=s.bassRiff_s;
     memcpy(bassN,s.bassN_s,sizeof(bassN)); memcpy(bassF,s.bassF_s,sizeof(bassF)); memcpy(bassN4,s.bassN4_s,sizeof(bassN4)); memcpy(bassF4,s.bassF4_s,sizeof(bassF4));
+    if(gdLoadOk){ drm::gx=gdLoadBuf.x&127; drm::gy=gdLoadBuf.y&127; drm::gChaos=gdLoadBuf.chaos&127; drm::gEuclid=gdLoadBuf.euclid!=0; for(int k=0;k<3;k++) drm::gLen[k]=(uint8_t)constrain(gdLoadBuf.len[k],1,32); }
     drm::seed=s.drmSeed_s; drm::poolSeed=s.drmPool_s; drm::genre=constrain((int)s.drmGenre_s,0,drm::GENRE_N-1); drm::complexity=s.drmCplx_s;
     { GenState g; memcpy(&g,&s.gen_s,sizeof g); genRestore(g); }
     if(engine==ENGINE_DRUMS) trigRegen=true;      // drums rebuild from their seeds (deterministic)
+    if(grooveMode){                               // groovebox: SHRUB's voices, drums and bass from their seeds
+        uint8_t w=grv::g.win; grv::g=grvLoadBuf; grv::g.win=w; grv::bOct=grvOctLoad;
+        activeProfile=grv::PROF_SYN; drm::regen(); grv::syncProg(); grv::scene(); grv::lastSig=0; grv::undoOk=false;
+    }
+    if(engine==ENGINE_ML185){                     // ML-185: its raw pattern (older slots: the saved notes become it)
+        if(mlLoadOk){ ml=mlLoadBuf; mlOk=true; mlRender(rootNote); } else mlFromPattern(rootNote);
+    }
     if(structEngine()) renderEngine();            // engines 6..9 rebuild from their structure
     if(engine!=ENGINE_DRUMS) shrubScene();
     tmSkip=true;
@@ -317,13 +376,39 @@ static void loadSlot(int slot){
 // MIDI TASK — Golden Sync Protocol (Core 0)
 // =============================================================================
 
+// =============================================================================
+// MANUAL MODE (I, same switch as Fn+M "CC OFF"): no automation at all, the sequencer
+// sends only notes and their velocity. Energy is then a hand on the filter: Up / Down
+// or the tilt send the cutoff (SHRUB: the energy curve of the part, closed at 0;
+// other synths: the energy as the CC; groovebox: the 303 voice's BASS CUT too),
+// only when it changes. Runs on the MIDI task, so it never races the sequencer's sends.
+// =============================================================================
+static volatile bool manualReset = false;
+static void manualCutService(){
+    static int lastS = -1, lastB = -1, lastE = -1; static uint16_t lastH = 0; static bool armed = false;
+    if(!isMuteCC){ armed = false; return; }
+    int e = rawEnergy, cs = -1, cb = -1;
+    if((engine != ENGINE_DRUMS || grooveMode) && pCutoff() < CC_CACHE_SIZE)
+        cs = shrubTarget() ? (int)cutClamp(cutAtEnergy(e, (float)max(12, (int)cutRule().enRange))) : e;   // by hand: at least an octave above the base too
+    if(grooveMode)
+        cb = constrain(e >= 64 ? grv::tone().cut + e / 3 : grv::tone().cut + 21 - (64 - e) * 51 / 64, 0, 127);
+    if(manualReset || !armed){ manualReset = false; armed = true; lastS = cs; lastB = cb; lastE = e; lastH = energyHand; return; }   // switching to manual sends nothing
+    // Only the hand (Up / Down, tilt) moves the filter. A new engine, mode, pattern, style or a
+    // loaded slot shifts the curve or the energy, but sends nothing: it goes out with the next move.
+    uint16_t h = energyHand;
+    if(h == lastH || e == lastE){ lastS = cs; lastB = cb; lastE = e; lastH = h; return; }
+    lastE = e; lastH = h;
+    if(cs >= 0 && cs != lastS){ ccCache[pCutoff()] = 0xFF; mCC(pCutoff(), (uint8_t)cs); poly::lastCut = (uint8_t)cs; lastS = cs; }
+    if(cb >= 0 && cb != lastB){ midiSend(grv::basBus(), (uint8_t)(0xB0 | grv::basCh()), 115, (uint8_t)cb, 3); grv::bcc[115] = (int16_t)cb; lastB = cb; }
+}
+
 static void MidiTaskFn(void* param) {
     clkInit(internalBpm);                   // here, so the timer interrupt is on core 0 with this task
     prepareStep(0,currentBpm);
 
     while(true){
         // Drum kit levels/knobs: a couple of messages per pass, never blocking the clock
-        if(engine==ENGINE_DRUMS) drm::serviceKit(2);
+        if(engine==ENGINE_DRUMS || grooveMode) drm::serviceKit(2);
         if(engine!=ENGINE_DRUMS) poly::sceneService(2);   // SHRUB scene: a couple of CCs per pass
 
         // ── Target synth switch (TAB): release the note on the OLD channel first ──
@@ -336,6 +421,28 @@ static void MidiTaskFn(void* param) {
             if(engine!=ENGINE_DRUMS) shrubScene();                    // its SHRUB sound, if the new target is SHRUB
         }
 
+        // ── AUTO switched on (I / Fn+M): the whole automation picture goes out fresh ──
+        { static bool wasManual = true;
+          if(wasManual && !isMuteCC){
+              memset(ccCache,0xFF,sizeof(ccCache)); ccqLoaded=false;
+              if(grooveMode) grv::resetCC();
+              if(engine!=ENGINE_DRUMS) shrubScene();
+          }
+          wasManual = isMuteCC; }
+        manualCutService();
+
+        // ── SHRUB preset (P window): Program Change on SHRUB's synth channel, then our CCs again ──
+        if(pcPending>=0){
+            int pc=pcPending; pcPending=-1;
+            int sp=-1; for(int i=0;i<NUM_PROFILES;i++) if(PROFILES[i].flags & PF_SHRUB){ sp=i; break; }
+            if(sp>=0){
+                midiSend(fm1Bus(), (uint8_t)(0xC0 | ((PROFILES[sp].ch-1)&0x0F)), (uint8_t)pc, 0, 2);
+                memset(ccCache,0xFF,sizeof(ccCache)); ccqLoaded=false;   // the new preset has its own knobs: ours go again
+                if(grooveMode) grv::resetCC();
+                if(engine!=ENGINE_DRUMS) shrubScene();
+            }
+        }
+
         // ── STOP (before START: Space twice before this task ran = stop, then a clean start) ──
         if(stopPending){
             stopPending=false;
@@ -343,7 +450,7 @@ static void MidiTaskFn(void* param) {
             allowClock=false;
             portEXIT_CRITICAL_SAFE(&timerMux);
             clkStop();
-            noteOffCur(); drm::allOff(); poly::allOff(); drmIdx=-1;
+            noteOffCur(); drm::allOff(); poly::allOff(); grv::allOff(); drmIdx=-1; ratN=0;
             uiStepIdx=-1;
             mAllOff(); mStop();
         }
@@ -390,9 +497,14 @@ static void MidiTaskFn(void* param) {
                 if(allowClock && isPlaying){ jitClock(); mClock(); }
                 // Gate timer: NoteOff after N ticks (before the next step fires)
                 if(gateLeft>0 && --gateLeft==0) noteOffCur();
-                if(engine==ENGINE_DRUMS && drmIdx>=0 && drmTick<5) drm::tick(++drmTick, drmIdx);   // NoteOffs, rolls
+                if((engine==ENGINE_DRUMS || grooveMode) && drmIdx>=0 && drmTick<5) drm::tick(++drmTick, drmIdx);   // NoteOffs, rolls
                 poly::tick();                                           // chord NoteOffs
                 stepTick++;
+                if(ratN && curNote<0 && stepTick<6 && (stepTick % (6/ratN))==0){   // ML-185 ratchet: the next hit of the 16th
+                    int n=ratNote; mNoteOn((uint8_t)n,ratVel); curNote=n; gateLeft=ratGate;
+                    if(stepTick + 6/ratN >= 6) ratN=0;
+                }
+                if(grooveMode && stepTick<6) grv::tick(stepTick);         // bass NoteOffs and its CCs
                 if(isPolyEngine(engine)){ if(allowClock && isPlaying && stepTick<6) polyMotion(globalStep, stepTick); }
                 else if(engine!=ENGINE_DRUMS){
                     if(stepTick>=4) ccQueueRun(5);                        // look-ahead CCs: ticks 4 and 5 (up to 10)
@@ -411,7 +523,7 @@ static void MidiTaskFn(void* param) {
                     recActive=false; recDone=true;
                     portENTER_CRITICAL_SAFE(&timerMux); allowClock=false; portEXIT_CRITICAL_SAFE(&timerMux);
                     clkStop();
-                    noteOffCur(); drm::allOff(); poly::allOff(); drmIdx=-1; uiStepIdx=-1;
+                    noteOffCur(); drm::allOff(); poly::allOff(); grv::allOff(); drmIdx=-1; uiStepIdx=-1;
                     mAllOff(); mStop();
                     portENTER_CRITICAL_SAFE(&mux); isPlaying=false; portEXIT_CRITICAL_SAFE(&mux);
                     continue;
@@ -421,7 +533,7 @@ static void MidiTaskFn(void* param) {
                     loadApplying=true;
                     if(loadQueued>=0){
                         int8_t sl=loadQueued, oldProf=activeProfile;
-                        noteOffCur(); drm::allOff(); poly::allOff(); drmIdx=-1;
+                        noteOffCur(); drm::allOff(); poly::allOff(); grv::allOff(); drmIdx=-1;
                         applyState(loadBuf);
                         if(activeProfile!=oldProf) memset(ccCache,0xFF,sizeof(ccCache));
                         ccqLoaded=false;
@@ -435,7 +547,7 @@ static void MidiTaskFn(void* param) {
                     recBars=recArm; recLeft=recArm*16; recActive=true; recArm=0;
                     portENTER_CRITICAL_SAFE(&timerMux); allowClock=false; portEXIT_CRITICAL_SAFE(&timerMux);
                     clkStop();
-                    noteOffCur(); drm::allOff(); poly::allOff(); drmIdx=-1;
+                    noteOffCur(); drm::allOff(); poly::allOff(); grv::allOff(); drmIdx=-1;
                     mAllOff(); mStop();
                     delayMicroseconds(2000);           // let the receiver see Stop before Start
                     startPending=true;                 // golden start on the next pass, step 0 = take bar 1
@@ -477,6 +589,48 @@ static void MidiTaskFn(void* param) {
 // ROOT / OCTAVE — transpose instead of regenerating (all engines)
 // =============================================================================
 
+// GRIDS: the map position by hand (Left / Right = X, Shift + Left / Right = Y)
+static bool gridsHere(){ return drm::genre==drm::GENRE_GRIDS && (grooveMode ? grv::g.win==grv::W_DRM : engine==ENGINE_DRUMS); }
+static void gridsNudge(bool yAxis, int d){
+    uint8_t &v = yAxis ? drm::gy : drm::gx;
+    v = (uint8_t)constrain((int)v + d*8, 0, 127);
+    if(grooveMode) grv::tDrmRegen=true; else trigRegen=true;
+    char b[12]; snprintf(b,sizeof b,"%c %d", yAxis?'Y':'X', v); uiFlash(b);
+}
+static void gridsChaos(){
+    drm::gChaos = (uint8_t)((drm::gChaos + 32) % 160 > 127 ? 0 : (drm::gChaos + 32));
+    if(grooveMode) grv::tDrmRegen=true; else trigRegen=true;
+    char b[12]; snprintf(b,sizeof b,"CHAOS %d", drm::gChaos); uiFlash(b);
+}
+static void gridsMode(){
+    drm::gEuclid=!drm::gEuclid; if(grooveMode) grv::tDrmRegen=true; else trigRegen=true;
+    uiFlash(drm::gEuclid ? "EUCLID" : "MAP");
+}
+
+// One engine parameter one step on (Z / X / C, ENG_PARAMS); flashes the new value.
+static void engParam(uint8_t ep){
+    char b[16];
+    switch(ep){
+        case EP_SCALE:    curScale=(Scale)(((int)curScale+1)%SC_COUNT); trigRescale=true; uiFlash(SC_NAMES[curScale]); break;
+        case EP_BSTYLE:   curBassGen=(BassGen)(((int)curBassGen+1)%BG_COUNT); trigRegen=true; uiFlash(BG_NAMES[curBassGen]); break;
+        case EP_ELSTYLE:  elStyle=(uint8_t)((elStyle+1)%3); trigRegen=true; uiFlash(EL_NAMES[elStyle]); break;
+        case EP_TRANGE:   tm.range=(uint8_t)((tm.range+1)%3); trigRescale=true; snprintf(b,sizeof b,"RANGE %d OCT",tm.range+1); uiFlash(b); break;
+        case EP_ARPFIG:   arp.fig=(uint8_t)((arp.fig+1)%ARP_FIG_N); trigRescale=true; uiFlash(ARP_FIGS[arp.fig].name); break;
+        case EP_ARPRATE:  arp.slow=!arp.slow; trigRescale=true; uiFlash(arp.slow?"RATE 1/8":"RATE 1/16"); break;
+        case EP_STBCOL:   stb.colour=(uint8_t)((stb.colour+1)%4); trigRescale=true; uiFlash(STB_COLOURS[stb.colour]); break;
+        case EP_PADSCENE: pad.scene=(uint8_t)((pad.scene+1)%4); trigRescale=true; uiFlash(PAD_SCENES[pad.scene]); break;
+        case EP_PADENTRY: pad.entry=(uint8_t)((pad.entry+1)%4); trigRescale=true; snprintf(b,sizeof b,"ENTRY %s",PAD_ENTRY[pad.entry]); uiFlash(b); break;
+        case EP_185MODE:  ml185Mode=(uint8_t)((ml185Mode+1)%M185_N); trigRescale=true; uiFlash(M185_NAMES[ml185Mode]); break;
+        case EP_185LEN:   ml.lenFree=!ml.lenFree; trigRescale=true; uiFlash(ml.lenFree?"LEN FREE":"LEN 16"); break;
+        case EP_185FX:    ml.fx=(uint8_t)((ml.fx+1)%MF_N); trigRescale=true; uiFlash(MF_NAMES[ml.fx]); break;
+        case EP_GENRE:    drm::genre=(drm::genre+1)%drm::GENRE_N; trigRegen=true; uiFlash(drm::GENRES[drm::genre].name); break;
+        case EP_CPLX:     if(drm::genre==drm::GENRE_GRIDS){ gridsMode(); break; }
+                          drm::complexity=(drm::complexity+20)%120; trigRegen=true; snprintf(b,sizeof b,"CPLX %d",drm::complexity); uiFlash(b); break;
+        case EP_GCHAOS:   if(drm::genre==drm::GENRE_GRIDS) gridsChaos(); else uiFlash("GRIDS ONLY"); break;
+        default: break;
+    }
+}
+
 static void shiftRoot(int d){
     if(isPlaying || startPending){                  // the MIDI task applies it between steps
         portENTER_CRITICAL_SAFE(&mux); rootShiftReq=(int8_t)constrain(rootShiftReq+d,-60,60); portEXIT_CRITICAL_SAFE(&mux);
@@ -504,24 +658,26 @@ static bool bootUsbAsked=false;   // 2 pressed in a build without USB-MIDI
 
 static void drawBoot(uint8_t sel, int countdown){
     sprite.fillSprite(C_BLK);
-    ui::header("BOOT", "SE-02 BRAIN v18", currentBpm, false);
-    ui::text(DISP_W/2, 22, "MIDI OUTPUT", 1, ui::FG, MC_DATUM);
-    const char* title[2] = {"DIN", "USB+DIN"};
-    const char* sub[2]   = {"ALL SYNTHS", USBMIDI_AVAILABLE ? "FM-1 ON USB-C" : USBMIDI_WHY};
-    for(int i = 0; i < 2; i++){
-        int x = 6 + i * 117, y = 32, w = 111, h = 46;
+    ui::header("BOOT", "SE-02 BRAIN v20", currentBpm, false);
+    ui::text(DISP_W/2, 22, "MODE", 1, ui::FG, MC_DATUM);
+    const char* title[3] = {"DIN", "USB", "GRV"};
+    const char* sub[3]   = {"ALL SYNTHS", USBMIDI_AVAILABLE ? "FM-1 + DIN" : USBMIDI_WHY, "SHRUB BOX"};
+    for(int i = 0; i < 3; i++){
+        int x = 4 + i * 79, y = 32, w = 74, h = 46;
         bool on = (sel == i);
         if(on) sprite.fillRect(x, y, w, h, ui::FG); else sprite.drawRect(x, y, w, h, ui::FG);
         uint16_t c = on ? ui::BG : ui::FG;
         char k[4]; snprintf(k, sizeof(k), "%d", i + 1);
-        ui::text(x + 6, y + 4, k, 1, c);
+        ui::text(x + 5, y + 4, k, 1, c);
         ui::text(x + w/2, y + 22, title[i], 2, c, MC_DATUM);
-        ui::text(x + w/2, y + 42, sub[i], 1, c, MC_DATUM);
+        ui::text(x + w/2, y + 40, sub[i], 1, c, MC_DATUM);
         if(i == 1 && !USBMIDI_AVAILABLE) for(int d = 0; d < w; d += 3) sprite.drawPixel(x + d, y + h/2, c);   // greyed out
     }
     // where things go in the selected mode
     if(!USBMIDI_AVAILABLE && bootUsbAsked){
         ui::text(DISP_W/2, 83, "USB-MIDI IS NOT IN THIS BUILD", 1, ui::FG, TC_DATUM);
+    } else if(sel == 2){
+        ui::text(DISP_W/2, 83, USBMIDI_AVAILABLE ? "SYNTH+303+DRUMS ON USB" : "SYNTH+303+DRUMS ON DIN", 1, ui::FG, TC_DATUM);
     } else if(sel == OUT_USB){
         ui::text(DISP_W/2, 83, "USB: FM-1   DIN: SE02 UNO TB3", 1, ui::FG, TC_DATUM);
     } else {
@@ -529,16 +685,17 @@ static void drawBoot(uint8_t sel, int countdown){
     }
     char r[12] = "";
     if(countdown > 0) snprintf(r, sizeof(r), "AUTO %d", countdown);
-    ui::info("1/2 SELECT  ENTER START", r[0] ? r : nullptr);
+    ui::info("1/2/3 SELECT  ENTER START", r[0] ? r : nullptr);
     present();
 }
 
+// 0 DIN, 1 USB+DIN, 2 GROOVEBOX (SHRUB; on USB when the build has it, else DIN)
 static uint8_t bootMenu(){
     // Keys are read like in loop() (physical keys, press edges), not with isChange():
     // the ADV keyboard chip delivers one event per update, and a press could be missed.
     Preferences p;
     p.begin("se02cfg", true); uint8_t sel = p.getUChar("out", OUT_DIN); p.end();
-    if(sel > OUT_USB || !USBMIDI_AVAILABLE) sel = OUT_DIN;
+    if(sel > 2 || (sel == OUT_USB && !USBMIDI_AVAILABLE)) sel = OUT_DIN;
     uint8_t first = sel;
     uint32_t t0 = millis(), lastDraw = 0;
     bool touched = false;
@@ -548,10 +705,15 @@ static uint8_t bootMenu(){
         M5Cardputer.update();
         uint32_t now = millis();
         inp.scan(now);
-        if(inp.pressed('1') || inp.pressed(BTN_LEFT) || inp.pressed(BTN_UP)){ sel = OUT_DIN; touched = true; }
-        if(inp.pressed('2') || inp.pressed(BTN_RIGHT) || inp.pressed(BTN_DOWN)){
+        if(inp.pressed('1')){ sel = OUT_DIN; touched = true; }
+        if(inp.pressed('2')){ touched = true; if(USBMIDI_AVAILABLE) sel = OUT_USB; else bootUsbAsked = true; }
+        if(inp.pressed('3')){ sel = 2; touched = true; }
+        for(int dir = -1; dir <= 1; dir += 2){
+            if(!(dir < 0 ? (inp.pressed(BTN_LEFT) || inp.pressed(BTN_UP)) : (inp.pressed(BTN_RIGHT) || inp.pressed(BTN_DOWN)))) continue;
             touched = true;
-            if(USBMIDI_AVAILABLE) sel = OUT_USB; else bootUsbAsked = true;
+            int n = ((int)sel + 3 + dir) % 3;
+            if(n == OUT_USB && !USBMIDI_AVAILABLE){ bootUsbAsked = true; n = (n + 3 + dir) % 3; }
+            sel = (uint8_t)n;
         }
         if(inp.pressed((char)KEY_ENTER) || inp.pressed(' ')) break;
         uint32_t el = now - t0;
@@ -573,6 +735,7 @@ static uint8_t bootMenu(){
 
 static uint8_t blFull=128; static bool blDim=false; static uint32_t lastKeyMs=0;
 static uint8_t scrRot=1; static bool rotDirty=false;   // screen rotation (1 or 3), saved when stopped
+static bool lfoDirty=false;                            // LFO sync choice, saved when stopped
 
 void setup(){
     // Power: 160 MHz is plenty (APB stays 80 MHz: the 40 MHz clock timer, UART and USB are unchanged).
@@ -580,11 +743,12 @@ void setup(){
     // the ES8311 stays in its power-down reset state and the BMI270 in suspend.
     setCpuFrequencyMhz(160);
     auto cfg=M5.config();
-    cfg.internal_spk=false; cfg.internal_mic=false; cfg.internal_imu=false; cfg.internal_rtc=false;
+    cfg.internal_spk=false; cfg.internal_mic=false; cfg.internal_imu=true;   // BMI270 on Cardputer-ADV (Opt tilt); none on the original, begin() then just finds nothing cfg.internal_rtc=false;
     M5Cardputer.begin(cfg,true);
     // Screen orientation: stored (Fn+O flips it 180 degrees). Library versions differ in the
     // panel's rotation offset, so landscape is checked, and the choice is kept in flash.
-    { Preferences p; p.begin("se02cfg", true); scrRot = p.getUChar("rot", 1); p.end(); }
+    { Preferences p; p.begin("se02cfg", true); scrRot = p.getUChar("rot", 1); lfoSync = p.getUChar("lsy", 0) != 0;
+      ledMode = p.getUChar("led", LED_ON) ? LED_ON : LED_OFF; shrubPreset = constrain((int)p.getUChar("pst", 0), 0, 127); briLvl = constrain((int)p.getUChar("bri", 2), 0, BRI_N-1); p.end(); }
     if(scrRot != 1 && scrRot != 3) scrRot = 1;
     M5Cardputer.Display.setRotation(scrRot);
     if(M5Cardputer.Display.width() < M5Cardputer.Display.height()){            // came out portrait: the other axis
@@ -595,8 +759,11 @@ void setup(){
     sprite.setTextDatum(TL_DATUM);
 
     // ── MIDI output chosen at boot (USB stack can only start now) ──
-    outMode = bootMenu();
+    uint8_t mode = bootMenu();
+    grooveMode = (mode == 2);
+    outMode = (mode == OUT_USB || (grooveMode && USBMIDI_AVAILABLE)) ? OUT_USB : OUT_DIN;
     if(outMode == OUT_USB){ usbmidi::begin(); usbOut = usbmidi::send; }
+    ble::begin();                                       // Bluetooth MIDI: radio only if it was left ON
 
     Serial.begin(115200);
     MIDI_SERIAL.begin(MIDI_BAUD,SERIAL_8N1,MIDI_PIN_RX,MIDI_PIN_TX);
@@ -606,40 +773,287 @@ void setup(){
     inp.init();
     rng.seed(esp_random());
     melEng.safeInit();
-    regeneratePattern();
+    if(grooveMode) grv::init(); else regeneratePattern();
     prepareStep(0,internalBpm);
     patMx=xSemaphoreCreateMutex();
     xTaskCreatePinnedToCore(MidiTaskFn,"MIDI",8192,NULL,configMAX_PRIORITIES-1,&midiTask,0);
     vTaskPrioritySet(NULL,configMAX_PRIORITIES-2);
-    blFull=M5Cardputer.Display.getBrightness(); if(blFull<32) blFull=128;
+    blFull=BRI[briLvl]; M5Cardputer.Display.setBrightness(blFull);
+    ledTestUntil=millis()+600;
     renderUI();
 }
 
 // Battery: one ADC read every 5 s (tens of microseconds), smoothed, mapped with a Li-ion curve.
 // While charging over USB the voltage reads high, so the icon shows near full.
-static int batPercent(int mv){
-    static const int16_t V[] = {3300,3500,3600,3700,3750,3800,3850,3900,4000,4100,4150};
-    static const int8_t  P[] = {   0,   5,  10,  20,  30,  45,  55,  65,  80,  93, 100};
-    if(mv <= V[0]) return 0;
-    for(int i = 1; i < 11; i++) if(mv <= V[i]) return P[i-1] + (P[i]-P[i-1]) * (mv - V[i-1]) / (V[i] - V[i-1]);
-    return 100;
-}
+// Battery: M5Stack's own reading for Cardputer and Cardputer-ADV (M5Unified Power_Class, as in
+// M5Stack's battery example): ADC on GPIO10 x2 for the voltage, and their level
+// (mV - 3300) * 100 / 800, i.e. 3.3 V = 0 %, 4.1 V = 100 %. Read every 2 s; the shown value is
+// the median of the last three readings, so ADC noise doesn't make the icon flicker.
+// The Cardputer can't tell when it is charging: on USB with the switch on the voltage reads
+// high. With the switch off the battery is disconnected and nothing sensible can be read.
 static void batteryPoll(uint32_t now){
     static uint32_t last = 0;
-    if(last && now - last < 5000) return;
+    static int8_t hist[3] = {-1, -1, -1}; static uint8_t hn = 0;
+    if(last && now - last < 2000) return;
     last = now;
     int mv = M5.Power.getBatteryVoltage();
-    if(mv < 2500 || mv > 5000) return;              // no battery / bad reading
-    batMv = batMv ? (int16_t)((batMv * 3 + mv) / 4) : (int16_t)mv;
-    batPct = (int8_t)batPercent(batMv);
+    int lv = M5.Power.getBatteryLevel();
+    if(mv < 2500 || mv > 5000 || lv < 0) return;    // no battery / bad reading: keep the last value
+    batMv = (int16_t)mv;
+    static uint8_t hp = 0;                           // next slot (0..2); hn counts up to 3 and stays there
+    hist[hp] = (int8_t)constrain(lv, 0, 100); hp = (uint8_t)((hp + 1) % 3);
+    if(hn < 3) hn++;
+    if(hn < 3){ batPct = hist[(hp + 2) % 3]; return; }
+    int a = hist[0], b = hist[1], c = hist[2];
+    batPct = (int8_t)max(min(a, b), min(max(a, b), c));   // median of three
 }
 
 // Backlight: dims after 30 s without a key, any key brings it back (the key still works).
 static constexpr uint8_t  BL_DIM=12;
 static constexpr uint32_t BL_IDLE_MS=30000;
 static void backlight(uint32_t now, bool key){
-    if(key){ lastKeyMs=now; if(blDim){ blDim=false; M5Cardputer.Display.setBrightness(blFull); } }
-    else if(!blDim && now-lastKeyMs>BL_IDLE_MS){ blDim=true; M5Cardputer.Display.setBrightness(BL_DIM); }
+    if(key){ lastKeyMs=now; blDim=false; }
+    else if(!blDim && now-lastKeyMs>BL_IDLE_MS) blDim=true;
+    uint8_t want = blDim ? BL_DIM : blFull;
+    if(ledShowing) want = 255;       // the LED's power is the backlight pin: it needs it steadily high
+    static int cur = -1;
+    if(want != cur){ cur = want; M5Cardputer.Display.setBrightness(want); }
+}
+
+// =============================================================================
+// BLUETOOTH MENU (BtnGO): Bluetooth on/off, scan, pick a device, route, disconnect.
+// The music keeps playing; the other keys wait until the menu is closed (GO again).
+// =============================================================================
+
+static bool bleMenu=false; static int bleSel=0;
+static bool uiForce=false;
+// SHRUB preset window (P): Left / Right one preset, Up / Down ten; sent 250 ms after the
+// last move (scrolling doesn't spam SHRUB with loads), Enter sends now, P closes.
+static bool presetMenu=false, pcDue=false; static uint32_t pcMoveT=0;
+static void presetKeys(uint32_t now){
+    int d=0;
+    if(inp.repeat(BTN_LEFT, &inp.rLt,now,300,70)) d-=1;
+    if(inp.repeat(BTN_RIGHT,&inp.rRt,now,300,70)) d+=1;
+    if(inp.repeat(BTN_DOWN, &inp.rDn,now,300,120)) d-=10;
+    if(inp.repeat(BTN_UP,   &inp.rUp,now,300,120)) d+=10;
+    if(d){ shrubPreset=((shrubPreset+d)%128+128)%128; pcDue=true; pcMoveT=now; }
+    if(inp.pressed((char)KEY_ENTER) || (pcDue && now-pcMoveT>=250)){ pcPending=(int16_t)shrubPreset; pcDue=false; cfgDirty=true; uiFlash("SENT"); }
+}     // redraw the main screen on the next frame (after the BT menu)
+static constexpr int MENU_FIXED=6;   // BLUETOOTH SCAN ROUTE DISCONNECT LED BRIGHTNESS, then the devices
+static int bleRows(){ return MENU_FIXED + ble::devN; }
+static void setBright(int lvl){
+    briLvl=constrain(lvl,0,BRI_N-1); blFull=BRI[briLvl]; blDim=false; cfgDirty=true;   // backlight() applies it
+}
+static void bleMenuKeys(uint32_t now){
+    int n=bleRows();
+    if(inp.repeat(BTN_UP,  &inp.rUp,now,300,90)) bleSel=(bleSel+n-1)%n;
+    if(inp.repeat(BTN_DOWN,&inp.rDn,now,300,90)) bleSel=(bleSel+1)%n;
+    if(bleSel==5){                                   // brightness: Left / Right, Enter steps round
+        if(inp.repeat(BTN_LEFT, &inp.rLt,now,300,120)) setBright(briLvl-1);
+        if(inp.repeat(BTN_RIGHT,&inp.rRt,now,300,120)) setBright(briLvl+1);
+        if(inp.pressed((char)KEY_ENTER)) setBright((briLvl+1)%BRI_N);
+        return;
+    }
+    if(bleSel==4){
+        int d = inp.pressed(BTN_LEFT) ? -1 : ((inp.pressed((char)KEY_ENTER) || inp.pressed(BTN_RIGHT)) ? 1 : 0);
+        if(d){ ledMode=(uint8_t)((ledMode+LED_MODES+d)%LED_MODES); cfgDirty=true; if(ledMode!=LED_OFF) ledTestUntil=now+600; }
+        return;
+    }
+    if(!inp.pressed((char)KEY_ENTER)) return;
+    bool ok=true;
+    if(!ble::available() && bleSel<4 && bleSel!=2){ uiFlash("NEEDS NimBLE"); return; }
+    switch(bleSel){
+        case 0: ok=ble::ask(ble::enabled ? ble::R_OFF : ble::R_ON); break;
+        case 1: ok=ble::ask(ble::R_SCAN); break;
+        case 2: ok=ble::ask(ble::R_ROUTE); break;
+        case 3: ok=ble::ask(bleLink ? ble::R_DISCONNECT : ble::R_FORGET); break;
+        default: ok=ble::ask(ble::R_CONNECT, bleSel-MENU_FIXED); break;
+    }
+    if(!ok) uiFlash("BUSY");
+}
+
+// =============================================================================
+// GROOVEBOX KEYS (Groove.h): Tab = window SYN / BAS / DRM, V = new pattern of the
+// window, V held = all three, A S D = mute bass / synth / drums at once (the
+// sounding note finishes, no new one is sent)
+// =============================================================================
+
+static bool vLongDone=false;
+static bool grooveUiChanged(){
+    if(!grooveMode) return false;
+    static uint32_t last=0;
+    uint32_t h=grv::g.win | (grv::mute[0]<<2) | (grv::mute[1]<<3) | (grv::mute[2]<<4) | ((uint32_t)grv::g.arch<<5) | ((uint32_t)grv::g.km<<8)
+              | ((uint32_t)drm::genre<<11) | ((uint32_t)drm::complexity<<16) | ((uint32_t)curScale<<24);
+    bool ch = (h!=last) || grv::bassChanged;
+    last=h; grv::bassChanged=false;
+    return ch;
+}
+static void grooveKeys(uint32_t now){
+    using namespace grv;
+    char m[20];
+    if(inp.pressed((char)KEY_TAB)){ g.win=(uint8_t)((g.win+1)%W_N); static const char* const L[W_N]={"BASS","SYNTH","DRUMS"}; uiFlash(L[g.win]); }
+    static const char MK[W_N]={'a','s','d'};
+    for(int w=0;w<W_N;w++) if(inp.pressed(MK[w])){ mute[w]=!mute[w]; snprintf(m,sizeof m,"%s %s",WIN_NAMES[w],mute[w]?"MUTE":"ON"); uiFlash(m); }
+
+    // V: the window's part, held: everything (in the drum style)
+    if(inp.pressed('v')) vLongDone=false;
+    if(!vLongDone && inp.heldFor('v',now)>=450){ vLongDone=true; tNewAll=true; uiFlash("NEW ALL"); }
+    if(inp.released('v') && !vLongDone){
+        if(g.win==W_SYN) tNewSyn=true; else if(g.win==W_BAS) tNewBas=true; else tNewDrm=true;
+        snprintf(m,sizeof m,"NEW %s",WIN_NAMES[g.win]); uiFlash(m);
+    }
+    if(inp.pressed('b')){ if(undoOk){ tUndo=true; uiFlash("UNDO"); } else uiFlash("NO UNDO"); }
+    if(inp.pressed('f')){
+        if(g.win==W_SYN){ trigFlux=true; uiFlash("FLUX"); }
+        else if(g.win==W_BAS){ tBasVary=true; uiFlash("VARY"); }
+        else { tDrmFlux=true; uiFlash("FLUX"); }
+    }
+    // Z: style (DRM), bass pattern (BAS), synth part (SYN)
+    if(inp.pressed('z')){
+        if(g.win==W_DRM){ tStyleDir=1; tStyle=true; uiFlash(drm::GENRES[(drm::genre+1)%drm::GENRE_N].name); }
+        else if(g.win==W_BAS){ g.arch=(uint8_t)((g.arch+1)%4); uiFlash(ARCH[archNow()].name); scene(); }
+        else {
+            int k=0; for(int i=0;i<4;i++) if(PARTS[i]==engine) k=i;
+            int nx=PARTS[(k+1)%4]; tPartEng=(int8_t)nx; uiFlash(ENG_LONG[nx]);
+        }
+    }
+    // X: kick rule (BAS), the part's sound (SYN), complexity (DRM)
+    if(inp.pressed('x') && g.win==W_DRM && gridsHere()) gridsMode();          // GRIDS: MAP / EUCLID
+    else if(inp.pressed('x') && g.win==W_DRM){            // X on DRM: complexity
+        drm::complexity=(drm::complexity+20)%120; tDrmRegen=true;
+        snprintf(m,sizeof m,"CPLX %d",drm::complexity); uiFlash(m);
+    }
+    if(inp.pressed('x')){
+        if(g.win==W_BAS){ g.km=(uint8_t)((g.km+1)%KM_N); snprintf(m,sizeof m,"KICK %s",KM_NAMES[g.km]); uiFlash(m); }
+        else if(g.win==W_SYN){
+            switch(engine){
+                case ENGINE_STABS: stb.colour=(uint8_t)((stb.colour+1)%4); trigRescale=true; uiFlash(STB_COLOURS[stb.colour]); break;
+                case ENGINE_PAD:   pad.scene=(uint8_t)((pad.scene+1)%4);   trigRescale=true; uiFlash(PAD_SCENES[pad.scene]); break;
+                case ENGINE_ARP:   arp.fig=(uint8_t)((arp.fig+1)%ARP_FIG_N); trigRescale=true; uiFlash(ARP_FIGS[arp.fig].name); break;
+                default: uiFlash("-"); break;
+            }
+        }
+    }
+    // C: the scale (BAS / SYN: one key for the whole groove's harmony)
+    if(inp.pressed('c') && g.win==W_DRM && gridsHere()) gridsChaos();         // GRIDS: chaos
+    if(inp.pressed('c') && g.win!=W_DRM){
+        curScale=(Scale)(((int)curScale+1)%SC_COUNT); trigRescale=true; uiFlash(SC_NAMES[curScale]);
+    }
+    // Up / Down: energy for all three parts; Left / Right: style (DRM), bass octave (BAS), root (SYN)
+    if(inp.repeat(BTN_UP,  &inp.rUp,now,250,40)){ rawEnergy=constrain(rawEnergy+(tiltOn?0:2),0,127); energyHand++; tDrmRegen=true; }
+    if(inp.repeat(BTN_DOWN,&inp.rDn,now,250,40)){ rawEnergy=constrain(rawEnergy-(tiltOn?0:2),0,127); energyHand++; tDrmRegen=true; }
+    for(int dir=-1; dir<=1; dir+=2){
+        bool hit = (dir<0) ? inp.repeat(BTN_LEFT,&inp.rLt,now,300,80) : inp.repeat(BTN_RIGHT,&inp.rRt,now,300,80);
+        if(!hit) continue;
+        if(g.win==W_DRM && gridsHere()) gridsNudge(false, dir);           // GRIDS: X on the map (Z: the style)
+        else if(g.win==W_DRM){ tStyleDir=(int8_t)dir; tStyle=true; uiFlash(drm::GENRES[(drm::genre+drm::GENRE_N+dir)%drm::GENRE_N].name); }
+        else if(g.win==W_BAS){                           // the bass: an octave down / up
+            int o=constrain((int)bOct+dir,-2,2);
+            if(o==bOct) uiFlash("LIMIT",C_ORG); else { bOct=(int8_t)o; snprintf(m,sizeof m,"BASS OCT %+d",o); uiFlash(m); }
+        }
+        else {                                           // the synth: the root, the bass follows the key
+            int r=constrain(rootNote+dir,24,84);
+            snprintf(m,sizeof m,"ROOT %s%d",NOTE_NAMES[((r%12)+12)%12],r/12-1); uiFlash(m);
+            shiftRoot(dir);
+        }
+    }
+}
+
+// =============================================================================
+// RGB LED (GPIO21, WS2812): what's going on, at a glance
+//   tilt on:        the energy, green (0) -> yellow -> orange -> red (127)
+//   Bluetooth on:   not connected: slow blink blue (1 Hz)
+//                   connected, nothing sent: steady blue
+//                   sending (packets in the last 150 ms): fast blink blue
+//   otherwise off. The tilt wins when both are on. LED ON/OFF in the GO menu.
+// =============================================================================
+static constexpr uint8_t LED_PIN=21;          // WS2812 on Cardputer and Cardputer-ADV (StampS3 / S3A)
+static constexpr uint8_t LED_MAX=60;          // of 255: bright enough, ~2-3 mA average
+static void ledSet(uint8_t r, uint8_t g, uint8_t b){
+    static int32_t last=-1; int32_t c=((int32_t)r<<16)|((int32_t)g<<8)|b;
+    if(c==last) return; last=c;
+    // Straight to the WS2812 with the core's own driver (RMT), not M5.Led: M5Unified maps
+    // the Cardputer's LED only from 0.3.1 on, so with an older library M5.Led does nothing.
+    neopixelWrite(LED_PIN, r, g, b);
+}
+static void ledService(uint32_t now){
+    ledShowing = ledMode!=LED_OFF && (tiltOn || ble::enabled || (int32_t)(ledTestUntil-now)>0);
+    if(ledMode==LED_OFF){ ledSet(0,0,0); return; }
+    if((int32_t)(ledTestUntil-now)>0){ ledSet(LED_MAX,LED_MAX,LED_MAX); return; }
+    if(tiltOn){
+        int e=rawEnergy; int r,g;                 // 0 green, 42 yellow, 85 orange, 127 red
+        if(e<42){ r=255*e/42; g=255; }
+        else if(e<85){ r=255; g=255-127*(e-42)/43; }
+        else { r=255; g=128-128*(e-85)/42; }
+        ledSet((uint8_t)(r*LED_MAX/255),(uint8_t)(constrain(g,0,255)*LED_MAX/255),0);
+        return;
+    }
+    if(ble::enabled){
+        static uint32_t pk=0, txMs=0;
+        if(ble::sentPk!=pk){ pk=ble::sentPk; txMs=now; }
+        bool on;
+        if(!bleLink)               on = (now%1000) < 500;           // looking for / waiting for a device
+        else if(now-txMs < 150)    on = (now%120) < 60;             // packets going out
+        else                       on = true;                        // linked, quiet
+        ledSet(0,0,on?LED_MAX:0);
+        return;
+    }
+    ledSet(0,0,0);
+}
+
+// =============================================================================
+// TILT → ENERGY (Opt)
+// Cardputer-ADV has a BMI270 (I2C G8/G9, same bus as the keyboard, read by
+// M5Unified). Only the angle between the board and the table matters, not which
+// edge it stands on: flat (gravity through the board) = 127, standing up = 0.
+// 10 degrees at each end are dead zones so both ends are easy to hit.
+// =============================================================================
+static float    tiltF = -1.f;              // smoothed target, -1 = not started
+static int      tiltRegenE = -1;           // energy the drums were last rebuilt at
+static uint32_t tiltRegenT = 0;
+
+static void tiltToggle(){
+    if(!M5.Imu.isEnabled()){ tiltOn=false; uiFlash("NO GYRO"); return; }
+    tiltOn=!tiltOn; tiltF=-1.f; tiltRegenE=rawEnergy;
+    uiFlash(tiltOn ? "TILT ON" : "TILT OFF");
+}
+
+static void tiltPoll(uint32_t now){
+    if(!tiltOn) return;
+    float ax,ay,az;
+    M5.Imu.update();
+    if(!M5.Imu.getAccel(&ax,&ay,&az)) return;
+    float g=sqrtf(ax*ax+ay*ay+az*az);
+    if(g<0.7f || g>1.3f) return;                         // shaken or moving: keep the last value
+    // GRIDS: the tilt walks the map instead (left / right = X, towards / away = Y, flat = the
+    // middle), the energy stays where the keys put it. Rebuilt at most every beat.
+    if(gridsHere()){
+        static float fx=-1.f, fy=-1.f; static uint32_t gT=0;
+        float tx=constrain(64.f+ax/g*110.f,0.f,127.f), ty=constrain(64.f+ay/g*110.f,0.f,127.f);
+        fx = fx<0.f ? tx : fx+(tx-fx)*0.15f; fy = fy<0.f ? ty : fy+(ty-fy)*0.15f;
+        int nx=(int)lroundf(fx), ny=(int)lroundf(fy);
+        uint32_t beat = 60000UL/(uint32_t)(currentBpm>0?currentBpm:120);
+        if((abs(nx-drm::gx)>=4 || abs(ny-drm::gy)>=4) && now-gT>=beat){
+            drm::gx=(uint8_t)nx; drm::gy=(uint8_t)ny; gT=now;
+            if(grooveMode) grv::tDrmRegen=true; else trigRegen=true;
+        }
+        return;
+    }
+    float c=fabsf(az)/g; if(c>1.f) c=1.f;
+    float ang=acosf(c)*57.29578f;                        // 0 = flat, 90 = standing
+    float x=(80.f-ang)/70.f; x=x<0.f?0.f:(x>1.f?1.f:x);
+    float t=x*127.f;
+    tiltF = tiltF<0.f ? t : tiltF+(t-tiltF)*0.15f;       // ~0.2 s to settle at 30 fps
+    int e=(int)lroundf(tiltF);
+    if(abs(e-rawEnergy)>=2 || (e!=rawEnergy && (e==0||e==127))){ rawEnergy=e; energyHand++; }
+    // Drums are built from energy, so they are rebuilt, but at most once a bar
+    // and only after a real move, not on every degree.
+    bool drumsHere = grooveMode || engine==ENGINE_DRUMS;
+    uint32_t bar = 240000UL/(uint32_t)(currentBpm>0?currentBpm:120);
+    if(drumsHere && abs(rawEnergy-tiltRegenE)>=6 && now-tiltRegenT>=bar){
+        tiltRegenE=rawEnergy; tiltRegenT=now;
+        if(grooveMode) grv::tDrmRegen=true; else trigRegen=true;
+    }
 }
 
 // =============================================================================
@@ -654,8 +1068,37 @@ void loop(){
 
     M5Cardputer.update();
     inp.scan(now);
-    backlight(now, inp.anyPressed() || inp.modFn || inp.modShift || inp.modCtrl);
+    bool goKey = M5Cardputer.BtnA.wasPressed();
+    backlight(now, goKey || inp.anyPressed() || inp.modFn || inp.modShift || inp.modCtrl);
     batteryPoll(now);
+
+    // ── Opt: tilt → energy ──
+    if(inp.pressed(KEY_OPT_RAW)) tiltToggle();
+    tiltPoll(now);
+    ledService(now);
+
+    // ── BtnGO: the Bluetooth menu ──
+    if(goKey){ bleMenu=!bleMenu; bleSel=0; presentInvalidate(); if(!bleMenu) uiForce=true; }
+    if(bleMenu){
+        bleMenuKeys(now);
+        if(!isPlaying && !startPending){ patLock(); processPatternTriggers(false); patUnlock(); }
+        commitSaves();
+        renderBle(bleSel);
+        return;
+    }
+
+    // ── P: the SHRUB preset window ──
+    if(inp.pressed('p') && !inp.modFn && !inp.modShift && !inp.modCtrl){
+        if(presetMenu && pcDue){ pcPending=(int16_t)shrubPreset; pcDue=false; cfgDirty=true; }
+        presetMenu=!presetMenu; presentInvalidate(); if(!presetMenu) uiForce=true;
+    }
+    if(presetMenu){
+        presetKeys(now);
+        if(!isPlaying && !startPending){ patLock(); processPatternTriggers(false); patUnlock(); }
+        commitSaves();
+        renderPreset(shrubPreset, pcDue);
+        return;
+    }
 
     bool drums=(engine==ENGINE_DRUMS), pitched=!drums;
     bool fn=inp.modFn, sh=inp.modShift, ct=inp.modCtrl, plain=!fn&&!sh&&!ct;
@@ -672,6 +1115,11 @@ void loop(){
             if(!inp.pressed('1'+i)) continue;
             if(sh){ saveSlot(i); }
             else  { loadArm=(int8_t)i; loadArmT=now; }
+        }
+        if(sh && !grooveMode && engine==ENGINE_ML185 && inp.pressed('c')) engParam(EP_185LEN);   // ML-185: Shift+C length 16 / FREE
+        if(sh && gridsHere()){                                                  // GRIDS: Shift + Left / Right = Y
+            if(inp.repeat(BTN_LEFT,&inp.rLt,now,300,80))  gridsNudge(true,-1);
+            if(inp.repeat(BTN_RIGHT,&inp.rRt,now,300,80)) gridsNudge(true, 1);
         }
     }
 
@@ -700,9 +1148,11 @@ void loop(){
     }
     commitSaves();
     if(rotDirty && !isPlaying && !startPending){ Preferences p; p.begin("se02cfg", false); p.putUChar("rot", scrRot); p.end(); rotDirty=false; }
+    if(cfgDirty && !isPlaying && !startPending){ Preferences p; p.begin("se02cfg", false); p.putUChar("led", ledMode); p.putUChar("pst", (uint8_t)shrubPreset); p.putUChar("bri", (uint8_t)briLvl); p.end(); cfgDirty=false; }
+    if(lfoDirty && !isPlaying && !startPending){ Preferences p; p.begin("se02cfg", false); p.putUChar("lsy", lfoSync ? 1 : 0); p.end(); lfoDirty=false; }
 
     // ── 1..9 engines, 0 drums ──
-    if(plain){
+    if(plain && !grooveMode){
         static const char EK[ENGINE_COUNT] = {'1','2','3','4','5','6','7','8','9','0'};
         for(int e=0;e<ENGINE_COUNT;e++){
             if(!inp.pressed(EK[e]) || engine==(Engine)e) continue;
@@ -717,7 +1167,11 @@ void loop(){
         if(inp.repeat('[',&inp.rBD,now,300,50)) latencyComp=constrain(latencyComp-LAT_STEP,LAT_MIN,LAT_MAX);
         if(inp.repeat(']',&inp.rBU,now,300,50)) latencyComp=constrain(latencyComp+LAT_STEP,LAT_MIN,LAT_MAX);
         if(inp.pressed('r')){ latencyComp=0; uiFlash("LAT 0"); }
-        if(inp.pressed('m')){ isMuteCC=!isMuteCC; uiFlash(isMuteCC?"CC OFF":"CC ON"); }
+        if(inp.pressed('m')){ isMuteCC=!isMuteCC; manualReset=true; uiFlash(isMuteCC?"AUTO OFF":"AUTO ON"); }
+        if(inp.pressed('l')){                                   // SHRUB LFO1: free (Hz) or BPM (sync) in the preset
+            lfoSync = !lfoSync; tailUpdate(currentBpm); lfoDirty = true;
+            uiFlash(lfoSync ? "LFO SYNC" : "LFO FREE");
+        }
         if(inp.pressed('o')){                                   // flip the screen 180 degrees
             scrRot = (uint8_t)((scrRot + 2) & 3);
             M5Cardputer.Display.setRotation(scrRot);
@@ -748,52 +1202,31 @@ void loop(){
             }
         }
 
+        if(grooveMode) grooveKeys(now);
         // ── V: generate ──
-        if(inp.pressed('v')){ trigFresh=true; uiFlash("NEW"); }
+        if(!grooveMode && inp.pressed('v')){ trigFresh=true; uiFlash("NEW"); }
 
         // ── B: undo / redo the last V, F or scale change ──
-        if(inp.pressed('b')){
+        if(!grooveMode && inp.pressed('b')){
             if(canUndo()){ trigUndo=true; uiFlash("UNDO"); } else uiFlash("NO UNDO");
         }
 
         // ── F: flux (keep the idea, vary it) ──
-        if(inp.pressed('f')){ trigFlux=true; uiFlash("FLUX"); }
+        if(!grooveMode && inp.pressed('f')){ trigFlux=true; uiFlash("FLUX"); }
 
-        // ── Z: style / genre / mode / scene (engines 6..9: the same idea re-rendered, undoable) ──
-        if(inp.pressed('z')){
-            switch(engine){
-                case ENGINE_DRUMS:   drm::genre=(drm::genre+1)%drm::GENRE_N; trigRegen=true; uiFlash(drm::GENRES[drm::genre].name); break;
-                case ENGINE_BASS:    curBassGen=(BassGen)(((int)curBassGen+1)%BG_COUNT); trigRegen=true; uiFlash(BG_NAMES[curBassGen]); break;
-                case ENGINE_ELECTRO: elStyle=(uint8_t)((elStyle+1)%3); trigRegen=true; uiFlash(EL_NAMES[elStyle]); break;
-                case ENGINE_TURING:  tm.range=(uint8_t)((tm.range+1)%3); trigRescale=true; { char b[12]; snprintf(b,sizeof b,"RANGE %d OCT",tm.range+1); uiFlash(b); } break;
-                case ENGINE_ARP:     arp.fig=(uint8_t)((arp.fig+1)%ARP_FIG_N); trigRescale=true; uiFlash(ARP_FIGS[arp.fig].name); break;
-                case ENGINE_STABS:   stb.colour=(uint8_t)((stb.colour+1)%4); trigRescale=true; uiFlash(STB_COLOURS[stb.colour]); break;
-                case ENGINE_PAD:     pad.scene=(uint8_t)((pad.scene+1)%4); trigRescale=true; uiFlash(PAD_SCENES[pad.scene]); break;
-                default: break;
+        // ── Z / X / C: the engine's parameters, Z the main one (ENG_PARAMS) ──
+        if(!grooveMode){
+            static const char KZXC[3]={'z','x','c'};
+            for(int k=0;k<3;k++){
+                if(!inp.pressed(KZXC[k])) continue;
+                uint8_t ep=ENG_PARAMS[engine][k];
+                if(ep==EP_NONE){ uiFlash("-"); continue; }
+                engParam(ep);
             }
         }
 
-        // ── E: scale (every pitched engine; the pattern stays, its notes move into the new scale) ──
-        if(inp.pressed('e') && pitched){
-            curScale=(Scale)(((int)curScale+1)%SC_COUNT);
-            trigRescale=true; uiFlash(SC_NAMES[curScale]);
-        }
-
-        // ── X: the engine's own switch ──
-        if(inp.pressed('x')){
-            if(engine==ENGINE_ML185){ ml185_legacy=!ml185_legacy; trigRegen=true; uiFlash(ml185_legacy?"RAW":"SCALE"); }
-            else if(engine==ENGINE_ARP){ arp.slow=!arp.slow; trigRescale=true; uiFlash(arp.slow?"RATE 1/8":"RATE 1/16"); }
-            else if(engine==ENGINE_PAD){ pad.entry=(uint8_t)((pad.entry+1)%4); trigRescale=true; char b[14]; snprintf(b,sizeof b,"ENTRY %s",PAD_ENTRY[pad.entry]); uiFlash(b); }
-        }
-
-        // ── C: drum complexity 0..100 ──
-        if(inp.pressed('c') && drums){
-            drm::complexity=(drm::complexity+20)%120; trigRegen=true;
-            char b[12]; snprintf(b,sizeof(b),"CPLX %d",drm::complexity); uiFlash(b);
-        }
-
         // ── Tab: target synth ──
-        if(inp.pressed((char)KEY_TAB) && pitched){
+        if(!grooveMode && inp.pressed((char)KEY_TAB) && pitched){
             int cur=(profilePending>=0)?profilePending:activeProfile;
             int nx=(cur+1)%NUM_PROFILES;
             profilePending=(int8_t)nx;
@@ -803,6 +1236,9 @@ void loop(){
         // ── M: mute all ──
         if(inp.pressed('m')){ isMuteAll=!isMuteAll; uiFlash(isMuteAll?"MUTE":"UNMUTE"); }
 
+        // ── I: manual mode (all automation off; energy = the cutoff by hand) ──
+        if(inp.pressed('i')){ isMuteCC=!isMuteCC; manualReset=true; uiFlash(isMuteCC?"AUTO OFF":"AUTO ON"); }
+
         // ── - / = : octave down / up (one key, no modifier) ──
         if(pitched){
             if(inp.repeat('-',&inp.rOD,now,400,200)){ uiFlash("OCT-"); shiftRoot(-12); }
@@ -810,14 +1246,24 @@ void loop(){
         }
 
         // ── Up / Down: energy ──
-        if(inp.repeat(BTN_UP,  &inp.rUp,now,250,40)){ rawEnergy=constrain(rawEnergy+2,0,127); if(drums) trigRegen=true; }
-        if(inp.repeat(BTN_DOWN,&inp.rDn,now,250,40)){ rawEnergy=constrain(rawEnergy-2,0,127); if(drums) trigRegen=true; }
+        if(!grooveMode && engine==ENGINE_ML185){               // ML-185: Up / Down = the RAW notes an octave (3st's Coarse Tune)
+            for(int d=-1; d<=1; d+=2){
+                bool hit = d>0 ? inp.repeat(BTN_UP,&inp.rUp,now,400,250) : inp.repeat(BTN_DOWN,&inp.rDn,now,400,250);
+                if(!hit) continue;
+                int o=constrain((int)ml.oct+d,-2,2);
+                if(o==ml.oct) uiFlash("LIMIT",C_ORG); else { ml.oct=(int8_t)o; trigRescale=true; char b[12]; snprintf(b,sizeof b,"RAW OCT %+d",o); uiFlash(b); }
+            }
+        } else {
+        if(!grooveMode && inp.repeat(BTN_UP,  &inp.rUp,now,250,40)){ rawEnergy=constrain(rawEnergy+(tiltOn?0:2),0,127); energyHand++; if(drums) trigRegen=true; }
+        if(!grooveMode && inp.repeat(BTN_DOWN,&inp.rDn,now,250,40)){ rawEnergy=constrain(rawEnergy-(tiltOn?0:2),0,127); energyHand++; if(drums) trigRegen=true; }
+        }
 
         // ── Left / Right: root (pitched), genre (drums) ──
-        for(int dir=-1; dir<=1; dir+=2){
+        for(int dir=-1; dir<=1 && !grooveMode; dir+=2){
             bool hit = (dir<0) ? inp.repeat(BTN_LEFT,&inp.rLt,now,300,80) : inp.repeat(BTN_RIGHT,&inp.rRt,now,300,80);
             if(!hit) continue;
-            if(drums){ drm::genre=(drm::genre+drm::GENRE_N+dir)%drm::GENRE_N; trigRegen=true; uiFlash(drm::GENRES[drm::genre].name); }
+            if(drums && gridsHere()) gridsNudge(false, dir);          // GRIDS: X on the map (Z leaves the genre)
+            else if(drums){ drm::genre=(drm::genre+drm::GENRE_N+dir)%drm::GENRE_N; trigRegen=true; uiFlash(drm::GENRES[drm::genre].name); }
             else shiftRoot(dir);
         }
 
@@ -834,7 +1280,8 @@ void loop(){
     static int16_t uiPRec=-1; static int8_t uiPBat=-2; int16_t recSig=recActive?recLeft:(recArm?1000+recArm:(loadQueued>=0?2000+loadQueued:(slotDirty?3000:-1)));
     bool dirty=(batPct!=uiPBat||recSig!=uiPRec||currentBpm!=uiPB||globalStep!=uiPS||energy!=uiPE||rootNote!=uiPR
                 ||(int)engine!=uiMode||latencyComp!=uiPL||activeProfile!=uiProf||flashMsg[0]!=0
-                ||inp.modFn||loadArm>=0||saveFlash);
+                ||inp.modFn||loadArm>=0||saveFlash||uiForce||grooveUiChanged());
+    uiForce=false;
     if(dirty){
         renderUI();
         uiPBat=batPct; uiPRec=recSig; uiPB=currentBpm; uiPS=globalStep; uiPE=energy; uiPR=rootNote;
