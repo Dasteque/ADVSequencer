@@ -1,18 +1,56 @@
-CARDPUTER ADV SEQUENCER
+# ADVSequencer
 
-A generative MIDI sequencer for the **M5Stack Cardputer** (ESP32-S3), built around a **Roland SE-02**. It also drives an IK UNO Synth Pro, a Roland TB-3 and an M-VAVE FM-1 running SHRUB: chords and pads for SHRUB's synth voice and a full drum-pattern engine for its drum machine.
+**A pocket generative MIDI sequencer and groovebox for the M5Stack Cardputer (ESP32-S3).** No laptop, no DAW: plug the Cardputer into a synth, press Space, and it writes and plays techno, electro and house parts live.
 
-<img width="970" height="830" alt="3d769c25-2e92-47e0-b52e-c8481f13f149" src="https://github.com/user-attachments/assets/d10ea7cd-1d2b-44a6-8bc8-f478e3849f0c" />
+Built around a **Roland SE-02**, it also drives an IK UNO Synth Pro, a Roland TB-3 and the **M-VAVE FM-1** running **SHRUB** or **JIANT FM**, over DIN/TRS MIDI, USB-C or Bluetooth.
 
-Pocket-sized, no computer needed: plug the Cardputer into the synth's MIDI IN, press Space and it plays.
+[![YouTube](https://img.shields.io/badge/YouTube-Watch%20the%20review-red?logo=youtube)](https://youtu.be/Z-uTCIp3reU)
+![License](https://img.shields.io/badge/license-GPL--3.0-blue)
+![Platform](https://img.shields.io/badge/platform-Cardputer%20%7C%20Cardputer%20ADV-orange)
 
-> Status: v23.3. Engines 1–4, the drums and the USB connection to SHRUB are tested on real hardware; engines 5–9 are new in v18, and the groovebox is new in v20 and verified in simulation. There is no automated CI, so if a build fails on your toolchain, please open an issue.
+> Status: v26. REC following the recorder's clock is new in v26, Settings (GO) and the manual (Esc) in v25, JIANT mode (boot option 4) in v24; these are verified in simulation only. Engines 1–4, the drums, the groovebox and the USB connection to SHRUB are tested on real hardware. There is no automated CI, so if a build fails on your toolchain, please open an issue.
 
 ## Video
 
-[![video review](https://img.youtube.com/vi/Z-uTCIp3reU/maxresdefault.jpg)](https://youtu.be/Z-uTCIp3reU)
+[![I Turned a $60 Cardputer into a Generative Groovebox — video review](https://img.youtube.com/vi/Z-uTCIp3reU/maxresdefault.jpg)](https://youtu.be/Z-uTCIp3reU)
 
-▶️ Watch on YouTube: https://youtu.be/Z-uTCIp3reU
+▶️ **Watch the review on YouTube: https://youtu.be/Z-uTCIp3reU**
+
+Earlier demo: https://youtu.be/qD8-i7_Hqns
+
+## Screenshots
+
+![SE-02 Brain screens](docs/screenshots/overview.png)
+
+| | |
+|---|---|
+| ![Boot menu](docs/screenshots/01_boot.png) | ![Melody engine](docs/screenshots/02_melody.png) |
+| **Boot menu**: DIN, USB (FM-1), SHRUB groovebox, JIANT FM | **Melody**: dual Euclidean rhythm and a melodic walk |
+| ![Acid engine](docs/screenshots/03_acid.png) | ![ML-185 engine](docs/screenshots/04_ml185.png) |
+| **Acid**: 303 lines with accents and slides | **ML-185**: 8 stochastic stages, after 3st's ML-185 |
+| ![Stabs engine](docs/screenshots/05_stabs.png) | ![Grids drums](docs/screenshots/06_grids.png) |
+| **Stabs**: dub techno chords | **Drums**: 16 genres + Mutable Instruments Grids |
+| ![JIANT chords track](docs/screenshots/11_jiant_chords.png) | ![JIANT acid track](docs/screenshots/12_jiant_acid.png) |
+| **JIANT mode**: six tracks, T4 chords | **JIANT mode**: T6 acid line |
+| ![Groovebox bass](docs/screenshots/13_groove_bass.png) | ![REC waiting](docs/screenshots/10_rec.png) |
+| **Groovebox**: the bass written against the kick | **REC**: follows the recorder's clock, 16/32/64 bars |
+| ![Settings](docs/screenshots/07_settings.png) | ![Energy saving](docs/screenshots/08_energy.png) |
+| **Settings** (GO): Bluetooth, MIDI channels, energy saving | **Energy saving**: dimming, battery trend, time left |
+| ![Manual](docs/screenshots/09_manual.png) | |
+| **Manual** (Esc): a page for every engine | |
+
+The screenshots are drawn by the firmware's own UI code, rendered on a PC.
+
+## Modes at a glance
+
+| Boot option | Mode | Output |
+|---|---|---|
+| 1 **DIN** | Ten engines for any synth, Tab picks the synth (channel + CC map) | DIN/TRS |
+| 2 **USB** | The same, the FM-1 / SHRUB on USB-C, the others on DIN | USB + DIN |
+| 3 **GRV** | SHRUB groovebox: drums, bass and synth from one drum style | USB (or DIN) |
+| 4 **JNT** | JIANT FM groovebox on all six tracks: drums, bass, lead, chords, arp, acid | USB (or DIN) |
+
+Everywhere: energy on Up/Down or by tilting the Cardputer ADV, automation on/off (I), mutes, undo, 8 slots, Bluetooth MIDI, REC into a recorder, a manual on Esc.
 
 ## What it does
 
@@ -22,14 +60,14 @@ Ten engines: `1`–`9` and `0` for the drums.
 |-----|--------|------------|
 | 1 | **Melody** | Dual Euclidean rhythm (layer A notes, layer B accents, phase drifting a step a bar) with a melodic walk through the scale: mostly steps, leaps answered by a step back, accents on root/third/fifth, the loop closing on root or fifth. |
 | 2 | **Bass** | Riff bass: a one-bar riff per throw from the style's set (tech house, deep house, techno), varied in 1–4 steps, with its own ending every fourth bar. Ties, ghosts, dead notes, accents and slides. |
-| 3 | **ML-185** | Stochastic stage sequencer inspired by classic analog stage sequencers. Every step is randomly Play, Rest, Slide or Skip. |
+| 3 | **ML-185** | Stochastic stage sequencer after 3st's ML-185 (Max for Live): 8 stages with pitch, velocity, length 1–8 and a mode (none, one hit, every pulse with a division, held). RAW, SCALE or GATE, probability and ratchets. |
 | 4 | **Acid** | TB-303 rules: weighted root/octave/b7/5th/3rd/2nd from the scale, 3–5 accents and 2–3 real slides a bar. Made for the TB-3 and SHRUB's 303 voice. Ported from JIANT. |
 | 5 | **Electro** | Syncopated electro bass in three styles: Detroit/Drexciya, robotic (Kraftwerk/Cybotron), breakbeat. Short and dry, accents off the beat, its own ending every fourth bar. |
 | 6 | **Turing** | After the Music Thing Turing Machine: a 16-bit loop that mutates. Energy sets how much: locked near 0, one or two notes a pass in the middle, constantly moving at the top. |
 | 7 | **Arp** | A chord progression arpeggiated with one of 16 figures from JIANT (up, Alberti, Glass, pedal, trance gate, broken thirds ...), holes, ghosts and held notes kept bar after bar. |
 | 8 | **Stabs** | Dub techno chord stabs: mostly one chord with a move in bar 4, short stabs on the off-beats, more of them with energy. Polyphonic. |
 | 9 | **Pad** | Pads and atmospheres: slow chords with voice leading, common tones held over, high sparkle notes that energy lets in, slow filter and wavetable movement. On SHRUB it also sets the envelope and the reverb, chorus and delay. Polyphonic. |
-| 0 | **SHRUB Drums** | 4-bar, 8-lane drum patterns for the SHRUB drum machine (FM-1, MIDI channel 10) in 16 club genres. Each throw also sets the kit. Generator ported from JIANT. |
+| 0 | **SHRUB Drums** | 4-bar, 8-lane drum patterns for the SHRUB drum machine (FM-1, MIDI channel 10) in 16 club genres, plus **GRIDS** (Mutable Instruments' drum map, X/Y, Euclid, chaos). Each throw also sets the kit. Generator ported from JIANT. |
 
 All sequencer engines share one energy control that drives the filter cutoff, resonance, contour, envelope decay, cross-mod and delay, so a pattern gets more or less aggressive together with its sound.
 
@@ -103,6 +141,40 @@ Shift / Ctrl+1..8   Save / load: the groovebox keeps its own 8 slots (drums, bas
 
 The SHRUB settings it expects: IN CH 4, BASS CH 5, DRUM CH 10.
 
+## JIANT mode (boot option 4)
+
+A groovebox for [JIANT FM](https://github.com/juanjiant-bit/JIANT) on the M-VAVE FM-1, on all six of its tracks. It is its own boot mode: the other modes and engines are unchanged. Everything goes to the FM-1 over USB (DIN in a build without USB-MIDI), or over Bluetooth when a BLE device is connected.
+
+| Track | Window | Channel | Part |
+|---|---|---|---|
+| T1 | DRM | 1 | the drum generator (17 styles incl. Grids), GM notes 35–81 |
+| T2 | BAS | 2 | the groovebox bass, written against the kick |
+| T3 | SYN | 3 | lead: Melody, ML-185 or Turing (Z) |
+| T4 | CHD | 4 | chords: STAB, OFFBEAT, PUMP, DUB, PAD, SYNC (Z); triad, 7th, sus, open (X); gate (C) |
+| T5 | ARP | 5 | arpeggio: up, down, up-down, random, pedal (Z); 1/16, 1/8, 1/32 (X); 1–3 octaves (C) |
+| T6 | ACD | 6 | acid line: density (Z), slides (X), accents (C) |
+
+All parts share the groovebox's harmony: the drum style picks the progression, the scale and the parts' defaults; C on BAS or SYN changes the scale, Left / Right on SYN the root. Chords, arp and acid read the chord at the moment they play, so a new progression is heard on the next note.
+
+On the FM-1: set **MENU > ROUTE** to **CH1-6** (track N listens on channel N), keep the DRUM engine on T1, and set the clock to follow the input the Cardputer is on (USB, TRS, or USB+BT).
+
+Keys: **Tab** T1 → T6, **1–6** mute a track (the sounding note finishes), **M** all, **V** new part of the window, **V held** everything, **F** vary, **B** undo, **Z / X / C** the window's settings, **Left / Right** octave (root on SYN, style on DRM), **Up / Down** energy, **P** Program Change to the window's track. Slots (Shift / Ctrl + 1–8) are JIANT mode's own.
+
+Automation (on with **I**, off at boot): CC102 (cutoff) follows energy on T2–T6, with a slow movement on chords and arp and the accents opening the acid; CC103 (resonance) and CC104 (drive) once a bar. Nothing goes to the drum track (JIANT uses CC16–23 there for the engine's values). In manual mode Up / Down and the tilt move CC102 of the window's track; on the DRM window, of all five melodic tracks. JIANT's cutoff curve is not documented: the range (energy 0 → CC 25, 127 → CC 120) is a first guess to tune by ear.
+
+## Settings (GO)
+
+**GO** opens Settings: a list of pages, each opened with **Enter** or **Right**. **Up / Down** move, **Left / Right** change a value, **Esc** (the `` ` `` key) or **Del** goes back, **GO** closes from anywhere. The music keeps playing.
+
+- **BLUETOOTH**: on/off, scan, route, disconnect / forget, the devices found (see below).
+- **MIDI**: **SYNTH CH** and **DRUM CH**, each **ORIGINAL** or channel 1–16. ORIGINAL is our default: the synth profile's channel (Tab: SE-02 1, UNO, TB-3, SHRUB 4, S303 5) and SHRUB's drum channel 10. Another channel moves the notes and the CCs of engines 1–9 (synth) or engine 0 (drums) there; Tab still picks the CC map. Changing it stops what sounds on the old channel first. The groovebox and JIANT mode keep their fixed channels. Kept in flash.
+- **ENERGY SAVING**: brightness, LED, **DIM AFTER** (10 s, 30 s, 1 min, 2 min, never) and **DIM TO** (dark, 5 %, 15 %); any key wakes the screen and still does its job. Below: the battery's voltage and level, its **trend** (one reading a minute; after 5 minutes the %/h and the time left, or CHARGING when it rises) and the time since power-on. The Cardputer can't tell charging directly, so the trend is how it shows.
+- **MIDI MAPPING**: coming: your own CC map per synth, learned from its knobs or typed in, with a manual page.
+
+## Manual (Esc)
+
+**Esc** (the `` ` `` key) opens the manual of what is on screen: the engine (Melody … Pad, Drums, Grids when it is the genre), the groovebox window (BAS, SYN, DRM) or the JIANT track (T1–T6). What it does and its keys, then the keys that work everywhere. **Up / Down** scroll, **Left / Right** a page, **Esc** or **Del** close. The music keeps playing. Fn held still shows the key map.
+
 ## RGB LED
 
 The Cardputer's LED (GPIO21) shows, at about a quarter of its brightness:
@@ -115,7 +187,7 @@ The Cardputer's LED (GPIO21) shows, at about a quarter of its brightness:
 
 **Cardputer-ADV: the LED and the backlight share power.** The Stamp-S3A's LED (data GPIO21) gets its power from GPIO38, which is also the display backlight, dimmed by a 256 Hz PWM. Under 100 % the LED loses power every cycle and forgets its colour (dark, or dim with green flashes). A faster PWM was tried (v22): the backlight driver doesn't take it and the screen goes dark under 100 %. So with **LED ON the screen goes to 100 % while the LED has something to show** (Bluetooth on or the tilt on) and back to your brightness when it hasn't; that costs battery. LED OFF keeps your brightness always.
 
-LED OFF / ON in the GO menu (Enter or Left/Right). It flashes white for half a second at power-on and when switched on, so you can see it works. It is driven straight through the core's `neopixelWrite` on GPIO21, so it works with any M5Unified version (M5.Led only knows the Cardputer's LED from 0.3.1 on).
+LED OFF / ON in Settings > Energy saving (Enter or Left/Right). It flashes white for half a second at power-on and when switched on, so you can see it works. It is driven straight through the core's `neopixelWrite` on GPIO21, so it works with any M5Unified version (M5.Led only knows the Cardputer's LED from 0.3.1 on).
 
 ## Manual mode (I)
 
@@ -131,7 +203,7 @@ The device **boots in manual mode**: no automation goes out until you turn it on
 
 ## Bluetooth MIDI (BtnGO menu)
 
-The **GO** button (the small one on the side, G0) opens the GO menu (Bluetooth, LED, brightness); GO again closes it. The music keeps playing meanwhile; the other keys wait until the menu is closed.
+The **GO** button (the small one on the side, G0) opens Settings; Bluetooth is its first page. GO again closes it. The music keeps playing meanwhile; the other keys wait until the menu is closed.
 
 ```
 BLUETOOTH   ON / OFF (kept in flash; OFF stops the radio and frees its memory)
@@ -173,8 +245,8 @@ Left / Right   Root (Drums: genre)
 [ / ]          BPM
 Shift+1..8     Save slot (while playing: kept in RAM, written to flash at Stop)
 Ctrl+1..8      Arm a slot, Enter loads it (while playing: on the next 4-bar line)
-R              Record a 4-bar take into the next sequencer (R again cancels)
-Shift+R        Same, 8 bars
+R              REC: stop, follow the recorder's clock + Start, play 16/32/64 bars (R again cancels)
+R held         The REC window: length, count-in, the end
 Fn+[ / Fn+]    Latency compensation
 Fn+R           Latency to 0
 Fn+M           Automation on/off (same as I)
@@ -295,13 +367,25 @@ A load while playing waits for the next 4-bar line (LOAD n >BAR1 on the info lin
 
 The header shows the battery as three white sections (one per third of charge); below 20 % the frame turns red. Hold Fn to see the voltage. The reading is M5Stack's own for Cardputer and Cardputer-ADV (M5Unified `Power.getBatteryVoltage()` / `getBatteryLevel()`, as in M5Stack's battery example): the voltage on GPIO10 times two, and the level (mV − 3300) · 100 / 800, so 3.3 V is 0 % and 4.1 V is 100 %. It is read every 2 s and the icon shows the median of the last three readings, so ADC noise doesn't make it flicker. The Cardputer can't tell when it is charging (M5Stack: no charge status on this hardware): on USB with the power switch on the voltage reads high and the icon shows nearly full; with the switch off the battery is disconnected and the last value stays.
 
-## Recording into another sequencer
+## REC: recording into the FM-1 (or any recorder)
 
-R makes a clean take for a sequencer or DAW that follows the clock. From stop it sends Start, plays 4 bars (Shift+R: 8) and sends Stop exactly on the bar line, after 384 (768) clocks, with every note released. While playing, R arms the take: at the next 4-bar line the Cardputer sends Stop, then a fresh Start, so the receiver's bar 1 is the pattern's bar 1. The info line shows REC ARM, then REC 2/4. Arm the receiver for recording first. If it drops out of record on Stop, start the take from stop instead.
+The recorder leads: the Cardputer follows its MIDI clock, so the take can't drift and starts and ends exactly where the recorder counts. This is for a device that records what it receives and sends clock while it records, like SHRUB on the FM-1 (REC from stop counts in one bar, then records from bar 1).
+
+**Hold R** (0.6 s) for the REC window:
+- **LENGTH**: 16, 32 or 64 bars.
+- **COUNT-IN**: 1 BAR (16 steps) or OFF. With 1 BAR the Cardputer lets the first 96 clocks after Start go by (the recorder's count-in, e.g. SHRUB's IN 4..IN 1) and plays from the next one; OFF plays from the first clock.
+- **AT THE END**: QUIET (every note off, nothing else) or SEND STOP (a MIDI Stop after the last step, for a recorder that should stop then).
+Up / Down a row, Left / Right or Enter the value, R or Esc closes. Kept in flash.
+
+**R** (short): our own playback stops, our clock stops, and the screen says WAITING FOR CLOCK + START. Then start recording on the recorder. On its **Start** (or Continue) the Cardputer resets to bar 1; every clock that comes in is one of our ticks (6 to a 16th, the tempo read from the clock for the screen and the tails). With the count-in the screen counts COUNT-IN 1..4; then REC 1/16 … in the info line. After the last step's last tick of the last bar every note is released and the Cardputer goes back to its own clock, stopped (REC DONE). A Stop from the recorder ends it at once (REC STOPPED); a new Start begins again from bar 1. **R** again or **Space** cancels.
+
+Inputs: USB (the FM-1 as host sends its clock to the Cardputer), DIN/TRS MIDI IN on GPIO 2 if your breakout has an input, and Bluetooth (the linked device's clock). All are listened to; use one. While following, the Cardputer sends no clock, Start or Stop of its own (no loop back into the recorder), only notes and CCs. Everything else works as usual: the engine, the groovebox and JIANT mode, energy, tilt, mutes.
+
+On SHRUB: press REC on the FM-1 from stop; its count-in and clock then drive the Cardputer. SHRUB's guide says its MIDI OUT sends clock with Start and Stop while its own transport leads; whether that clock reaches the Cardputer over the FM-1's USB host port is not checked on the unit yet. If CLOCK IN on SHRUB is set to the Cardputer's input, set it back to AUTO or off for REC, so the two don't wait for each other.
 
 ## Timing and architecture
 
-The Cardputer is the clock master. A hardware timer ticks at 24 PPQN and only wakes a high-priority MIDI task on core 0; all MIDI output happens there, so drawing the screen on core 1 never touches timing.
+The Cardputer is the clock master (except in REC, where it follows the recorder). A hardware timer ticks at 24 PPQN and only wakes a high-priority MIDI task on core 0; all MIDI output happens there, so drawing the screen on core 1 never touches timing.
 
 - **Timer**: 40 MHz counts (0.6 ppm rounding; at 1 MHz counts 124 BPM drifted about 0.9 ms a minute). The timer is created by the MIDI task, so its interrupt lives on core 0 too. A BPM change is applied by the interrupt right after a tick, so no tick comes out short or long.
 - **No lost clocks**: if the task is ever late, every pending tick still gets its own F8.
@@ -324,7 +408,9 @@ UiKit.h          Digitakt-style monochrome UI widgets
 UsbMidi.h        USB-MIDI device (TinyUSB MIDI class of arduino-esp32 2.x)
 GridsTables.h    Mutable Instruments Grids: drum map and Euclidean table (GPL-3.0-or-later, via Hortator)
 BleMidi.h        Bluetooth LE MIDI central (NimBLE-Arduino): scan, connect, packets, routing
+Jiant.h          JIANT mode: chords, arp and acid on JIANT FM's tracks 4..6
 SHRUB_NOTES.md   SHRUB's knob scales and MIDI output, measured on an FM-1
+docs/screenshots The screens shown above
 ```
 
 ## Known limitations
@@ -336,13 +422,8 @@ SHRUB_NOTES.md   SHRUB's knob scales and MIDI output, measured on an FM-1
 
 ## Credits
 
-The Turing engine follows the idea of Tom Whitwell's Turing Machine (Music Thing Modular). The drum generator, the harmony (chord qualities, progressions, voicing), the arp figures, the dub stab figure, the pad entry and several electro riffs are ported from JIANT by Juan Ignacio Antonucci (GPL-3.0-only). Roland, IK Multimedia, M-VAVE and Xfer Records product names are trademarks of their owners, and this project is not affiliated with them.
+The Turing engine follows the idea of Tom Whitwell's Turing Machine (Music Thing Modular). The ML-185 engine follows the logic of 3st's ML-185 Max for Live device (no code copied). The GRIDS genre ports the drum map of Mutable Instruments Grids by Émilie Gillet (GPL-3.0-or-later), via the C port in Hortator. The drum generator, the harmony (chord qualities, progressions, voicing), the arp figures, the dub stab figure, the pad entry and several electro riffs are ported from JIANT by Juan Ignacio Antonucci (GPL-3.0-only). Roland, IK Multimedia, M-VAVE and Xfer Records product names are trademarks of their owners, and this project is not affiliated with them.
 
 ## License
 
-GPL-3.0-only. `DrumGen.h` and `Engines.h` contain code and tables ported from JIANT, which is GPL-3.0-only, so the whole sketch is distributed under the same license. Add the GPL-3.0 text as `LICENSE`.
-
-## License
-
-GPL-3.0-only. `DrumGen.h` and `Engines.h` contain code and tables ported from JIANT, which is GPL-3.0-only, so the whole sketch is distributed under the same license. Add the GPL-3.0 text as `LICENSE`.
-
+GPL-3.0-only. `DrumGen.h` and `Engines.h` contain code and tables ported from JIANT, which is GPL-3.0-only, so the whole sketch is distributed under the same license. The GPL-3.0 text is in `LICENSE`.
