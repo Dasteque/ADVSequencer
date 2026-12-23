@@ -10,7 +10,7 @@ Pocket-sized, no computer needed: plug the Cardputer into the synth's MIDI IN, p
 
 ## Demo
 
-[![demo]([https://img.youtube.com/vi/qD8-i7_Hqns/hqdefault.jpg)](https://youtu.be/qD8-i7_Hqns](https://youtu.be/Z-uTCIp3reU))
+[[![demo]([https://img.youtube.com/vi/qD8-i7_Hqns/hqdefault.jpg)](https://youtu.be/qD8-i7_Hqns](https://youtu.be/Z-uTCIp3reU))](https://youtu.be/Z-uTCIp3reU)
 
 Video: https://youtu.be/qD8-i7_Hqns
 
