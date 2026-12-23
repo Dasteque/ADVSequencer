@@ -2,15 +2,15 @@ CARDPUTER ADV SEQUENCER
 
 A generative MIDI sequencer for the **M5Stack Cardputer** (ESP32-S3), built around a **Roland SE-02**. It also drives an IK UNO Synth Pro, a Roland TB-3 and an M-VAVE FM-1 running SHRUB: chords and pads for SHRUB's synth voice and a full drum-pattern engine for its drum machine.
 
-Pocket-sized, no computer needed: plug the Cardputer into the synth's MIDI IN, press Space and it plays.
-
 <img width="970" height="830" alt="3d769c25-2e92-47e0-b52e-c8481f13f149" src="https://github.com/user-attachments/assets/d10ea7cd-1d2b-44a6-8bc8-f478e3849f0c" />
 
-> Status: v18. Engines 1–4 and the drums have been used on real hardware for a long time; engines 5–9 are new in v18 and verified in simulation. There is no automated CI, so if a build fails on your toolchain, please open an issue.
+Pocket-sized, no computer needed: plug the Cardputer into the synth's MIDI IN, press Space and it plays.
+
+> Status: v23.3. Engines 1–4, the drums and the USB connection to SHRUB are tested on real hardware; engines 5–9 are new in v18, and the groovebox is new in v20 and verified in simulation. There is no automated CI, so if a build fails on your toolchain, please open an issue.
 
 ## Demo
 
-[![SE-02 Brain demo](https://img.youtube.com/vi/qD8-i7_Hqns/hqdefault.jpg)](https://youtu.be/qD8-i7_Hqns)
+[![demo]([https://img.youtube.com/vi/qD8-i7_Hqns/hqdefault.jpg)](https://youtu.be/qD8-i7_Hqns](https://youtu.be/Z-uTCIp3reU))
 
 Video: https://youtu.be/qD8-i7_Hqns
 
@@ -46,8 +46,9 @@ You need the Arduino IDE (or arduino-cli) with:
 
 - **arduino-esp32 core 2.0.17 or 3.x** (also the M5Stack board package 3.3.x). The clock timer code has a branch for each timer API.
 - **M5Cardputer** library (pulls in M5Unified and M5GFX)
+- **NimBLE-Arduino** by h2zero, for Bluetooth MIDI (optional: without it the rest works)
 
-Build check: v18 compiles with the real toolchains, with the Arduino IDE's generated prototypes, against arduino-esp32 2.0.17 (gcc 8.4, ESP32S3 Dev Module, also linked) and 3.3.10 (gcc 14.2, M5Cardputer board), both USB modes, M5Cardputer 1.1.1 / M5Unified 0.3.1 / M5GFX 0.3.1. About 570 KB of flash and 46 KB of static RAM (the 65 KB screen buffer is allocated at start).
+Build check: v20 compiles with the real toolchains, with the Arduino IDE's generated prototypes, against arduino-esp32 2.0.17 (gcc 8.4, ESP32S3 Dev Module, also linked) and 3.3.10 (gcc 14.2, M5Cardputer board), both USB modes, M5Cardputer 1.1.1 / M5Unified 0.3.1 / M5GFX 0.3.1. About 570 KB of flash and 46 KB of static RAM (the 65 KB screen buffer is allocated at start).
 
 Steps:
 
@@ -57,9 +58,100 @@ Steps:
 
 ## MIDI over USB (Cardputer ADV / Cardputer → FM-1 with SHRUB)
 
-At power-on a boot menu asks for the MIDI output: **1 DIN** (every synth on TRS/DIN) or **2 USB+DIN**. In USB mode the Cardputer is a class-compliant USB-MIDI device, which SHRUB (v1.50+) accepts on the FM-1's USB-C in host mode. The SHRB and S303 profiles and the drums go over USB; SE-02, UNO and TB-3 stay on DIN; clock, start and stop go to both. The choice is remembered and picked automatically after 3 seconds. The header shows `USB` when the FM-1 is connected and `USB?` when it is not.
+At power-on a boot menu asks for the mode: **1 DIN** (every synth on TRS/DIN), **2 USB+DIN** or **3 GRV**, the SHRUB groovebox (see below; on USB when the build has USB-MIDI, otherwise on DIN). In USB mode the Cardputer is a class-compliant USB-MIDI device, which SHRUB (v1.50+) accepts on the FM-1's USB-C in host mode. The SHRB and S303 profiles and the drums go over USB; SE-02, UNO and TB-3 stay on DIN; clock, start and stop go to both. The choice is remembered and picked automatically after 4 seconds. The header shows `USB` when the FM-1 is connected and `USB?` when it is not.
 
 Arduino IDE settings for USB mode: **USB Mode: USB-OTG (TinyUSB)**, **USB CDC On Boot: Disabled**. Uploading then needs download mode (hold G0 while plugging in). Built with other settings, the sketch runs as before and option 2 is greyed out. Connection: a USB-C OTG adapter on the FM-1 and a normal cable to the Cardputer is the safe route; a direct C-to-C cable may or may not work depending on how the FM-1 port signals host mode. The FM-1 does not power the controller; the Cardputer runs on its battery.
+
+## Groovebox (boot option 3)
+
+One FM-1 with SHRUB as a whole groovebox: three parts play together, each on its own SHRUB input.
+
+| Window | Plays | Channel |
+|---|---|---|
+| BAS | SHRUB's 303 bass voice: a bass line written against the kick | 5 (S303) |
+| SYN | SHRUB's synth voice: Stabs, Pad, Arp or Melody | 4 (SHRB) |
+| DRM | SHRUB's drum machine | 10 |
+
+The **drum style leads**. Choosing a style (Z or Left/Right in DRM, 16 styles from HOUSE to IDM) sets the bass's three patterns, how the bass treats the kick, its register and gate, the progressions, the scale, the synth part and the 303 voice's sound. Generation runs in that order: drums, then the harmony, then the bass (it reads the kick and the chords), then the synth part on the same chords. Melody and Arp leave room where the bass starts a note off the beat. Each style has three bass patterns (Z), but a pattern is only the rhythm's skeleton: every V on BAS writes a new riff on it (now and then the octave, fifth, seventh or third instead of the root, a weak note left out, a ghost after a note), repeated bar after bar with bars 2 and 4 answering a little differently, and on half the throws a turnaround in bar 4 (fifth, seventh, a semitone under the root) into the loop. Pulsing patterns (ROLL, ITA16, PSY, EBM, SYNTW) keep their pulse and vary only root, octave and fifth. F keeps the riff and changes which steps of bars 2 and 4 answer. A bass note rings into the gap before the next one (70–95 % of it, by the style; at least 5/6 of a 16th); ghost notes stay short, ties and slides hold as before. The drums keep a steady 8th-note hat grid (only the 16ths in between are thinned), take a pooled hat pattern only if it suits the style (no tresillo hats in house or techno), never put a closed and an open hat on one step (SHRUB's choke would cut the open one), and energy sweeps the density over its whole range: at 0 the 16th hats go, near 0 the off-beat ones too. Arp and Melody give way to the bass only where the bass line has room; over a rolling bass they lock with it.
+
+Each part keeps its own seeds. A new drum groove keeps the bass line's identity and refits it to the new kick; a new bass leaves drums and synth alone.
+
+How the bass treats the kick (X in BAS), after JIANT's kick rules:
+- **ANSWER**: the kick's steps belong to the kick, the bass rests there and answers between.
+- **SUSTN**: the bass plays through, softer and without accent under the kick (a sidechain written in the notes).
+- **LOCK**: the bass rests on the kick and may hit the step right after it.
+- **DOUBLE**: the bass may double the kick where it would rest.
+
+The ACID pattern runs through the kick, as a 303 line does (only SUSTN and DOUBLE touch it).
+
+```
+Tab            Window: BAS -> SYN -> DRM (same order as the mute keys A S D) (header: the style and the three parts)
+V              New pattern for the window's part, in the style
+V held         New drums, bass and synth together, in the style
+A / S / D      Mute bass / synth / drums at once: no new note is sent, the sounding one finishes
+M              Mute all
+Z              DRM: style   BAS: bass pattern (the style's three, then ACID)   SYN: part (Stabs Pad Arp Melody)
+X              DRM: complexity   BAS: kick rule   SYN: the part's sound (stab colour, pad scene, arp figure)
+F              SYN / DRM: flux   BAS: a new variation of the same line
+C              BAS / SYN: scale
+Up / Down      Energy for all three parts
+Left / Right   DRM: style   SYN: root (a semitone; the bass follows the key)   BAS: bass octave -2..+2 (kept in the slot)
+- =  [ ]       Octave, BPM
+B              Undo the last V
+Shift / Ctrl+1..8   Save / load: the groovebox keeps its own 8 slots (drums, bass and synth together)
+```
+
+The SHRUB settings it expects: IN CH 4, BASS CH 5, DRUM CH 10.
+
+## RGB LED
+
+The Cardputer's LED (GPIO21) shows, at about a quarter of its brightness:
+
+- **tilt on (Opt):** the energy, green at 0, then yellow, orange, red at 127;
+- **Bluetooth on, not connected:** slow blue blink (1 Hz);
+- **connected, nothing being sent:** steady blue;
+- **sending** (packets in the last 150 ms, so all the time while playing, the clock goes out): fast blue blink;
+- otherwise off. When the tilt and Bluetooth are both on, the tilt colour wins.
+
+**Cardputer-ADV: the LED and the backlight share power.** The Stamp-S3A's LED (data GPIO21) gets its power from GPIO38, which is also the display backlight, dimmed by a 256 Hz PWM. Under 100 % the LED loses power every cycle and forgets its colour (dark, or dim with green flashes). A faster PWM was tried (v22): the backlight driver doesn't take it and the screen goes dark under 100 %. So with **LED ON the screen goes to 100 % while the LED has something to show** (Bluetooth on or the tilt on) and back to your brightness when it hasn't; that costs battery. LED OFF keeps your brightness always.
+
+LED OFF / ON in the GO menu (Enter or Left/Right). It flashes white for half a second at power-on and when switched on, so you can see it works. It is driven straight through the core's `neopixelWrite` on GPIO21, so it works with any M5Unified version (M5.Led only knows the Cardputer's LED from 0.3.1 on).
+
+## Manual mode (I)
+
+The device **boots in manual mode**: no automation goes out until you turn it on. **I** switches the automation on; while it runs, the header shows the **A** badge, and the whole automation picture (step CCs, the SHRUB scene, the groovebox's 303 voice) goes out fresh at that moment. **I** again turns it off: the sequencer sends only its notes and their velocity, no CC at all (no cutoff or resonance per step, no tail, no scenes, no LFO, no drum kit levels, nothing on the groovebox's 303 voice). Energy then becomes a hand on the filter: **Up / Down** or the **tilt** (Opt) send the cutoff, and only when you move it. On SHRUB it follows the part's energy curve (closed at 0, the base at 64, at least an octave above it at 127); on other synths the energy itself is the CC; in the groovebox the 303 voice's BASS CUT moves with it. Switching engine, mode (Z/X/C), a new pattern (V/F), a style or loading a slot sends nothing in manual mode; V also leaves the energy where you put it. The new curve goes out with your next move. Fn+M is the same switch.
+
+## SHRUB presets (P)
+
+**P** opens the preset window: the number (001–128) big, the neighbours small. Left / Right one preset, Up / Down ten (both wrap). The choice goes to SHRUB as a Program Change (0–127 = 001–128) on its synth channel (IN 4) 250 ms after the last move, so scrolling doesn't load every preset on the way; Enter sends at once, P closes (sending a choice still waiting). After the change the firmware sends its own CCs again (cutoff, resonance, tail, scenes), as before. The last preset is kept in flash. SHRUB has to accept Program Change on its MIDI input (not checked on the unit yet). The Cardputer doesn't read which preset the FM-1 is on.
+
+## Tilt → energy (Opt, Cardputer-ADV)
+
+**Opt** switches it on and off (TILT ON / TILT OFF; the ENRG knob then reads TILT). The Cardputer-ADV's BMI270 sensor reads the angle between the Cardputer and the table: lying flat is energy 127, standing upright 0, on any edge; in between it follows the angle, with 10° of dead zone at each end so both ends are easy to hit. It smooths over about 0.2 s, and while you shake or move it fast (the reading far from 1 g) it keeps the last value. While tilt is on, Up/Down don't change energy. The drums (and the groovebox drums) are built from energy, so they are rebuilt when the angle has really moved, at most once a bar. The original Cardputer has no sensor: Opt shows NO GYRO. Not saved: it's off at power-on.
+
+## Bluetooth MIDI (BtnGO menu)
+
+The **GO** button (the small one on the side, G0) opens the GO menu (Bluetooth, LED, brightness); GO again closes it. The music keeps playing meanwhile; the other keys wait until the menu is closed.
+
+```
+BLUETOOTH   ON / OFF (kept in flash; OFF stops the radio and frees its memory)
+SCAN        4 s in the background; MIDI devices first, then by signal (RSSI)
+ROUTE       BLE ONLY: the FM-1's traffic goes over Bluetooth instead of USB/DIN
+            BLE + USB/DIN: both (only when they are different devices, or you get every note twice)
+DISCONNECT  drop the link (FORGET when not connected: no more auto-reconnect)
+LED         OFF / ON (SCREEN 100% while it shows something): the RGB LED (below)
+BRIGHTNESS  < > or ENTER: display backlight in 5 steps (16 .. 100 %); both kept in flash
+device rows ENTER connects; * marks the connected one
+^ v  move     ENTER  select     GO  close
+```
+
+What goes over Bluetooth is the FM-1's traffic: the SHRB and S303 profiles, the SHRUB drums, the groovebox, and clock/start/stop (clock also stays on DIN for the other synths). SE-02, UNO and TB-3 stay on DIN. The header shows ` BLE` (or ` BLE+`) where it showed ` USB`. The last device is remembered and reconnected at power-on and whenever the link drops (every 5 s). The menu's bottom line shows the connection interval, packets sent and anything lost.
+
+It is standard BLE-MIDI: the Cardputer is the central and writes without response to the MIDI characteristic, with a connection interval of 7.5–15 ms. Every message carries the millisecond the MIDI task sent it, so the receiver can keep the spacing even though Bluetooth delivers in bursts. The MIDI task only drops messages into a lock-free queue; a separate task on core 1 packs them (several per packet) and writes them every 2 ms, so the clock never waits for the radio.
+
+On SHRUB: GLOBAL → PORTS → BLUETOOTH ON (the first time the FM-1 restarts once); it appears as `SHRUB-XXXX`. SHRUB plays Bluetooth MIDI a fixed time after its timestamp (about 19 ms), so next to DIN synths it sounds that much later.
+
+Needs the library **NimBLE-Arduino** by h2zero (Library Manager; checked with 2.6.1); the sketch includes it at the top of Se02_Main.ino. Without the library, set `#define SE02_BLE 1` there to 0 and the rest builds; the menu then says Bluetooth isn't built in. With it the firmware is about 850 KB (default partition is fine); static RAM stays around 48 KB.
 
 ## Controls
 
@@ -72,10 +164,7 @@ Space          Play / Stop
 V              New pattern
 B              Undo / redo the last V, F, Z or scale change
 F              Flux: keep the idea, vary it
-Z              Bass style / Electro style / Turing range / Arp figure / Stabs colour / Pad scene / Drum genre
-E              Scale: the pattern stays, its notes move into the new scale
-X              ML-185 RAW/SCALE, Arp rate 1/16 or 1/8, Pad chord entry (on the change or late)
-C              Drum complexity 0-100
+Z / X / C      The engine's parameters: Z the main one, X and C the extras (table below)
 Tab            Target synth: SE-02 / UNO / TB-3 / SHRUB / SHRUB 303
 M              Mute all
 Up / Down      Energy
@@ -88,9 +177,33 @@ R              Record a 4-bar take into the next sequencer (R again cancels)
 Shift+R        Same, 8 bars
 Fn+[ / Fn+]    Latency compensation
 Fn+R           Latency to 0
-Fn+M           Mute CC output
+Fn+M           Automation on/off (same as I)
 Fn+O           Flip the screen 180 degrees (remembered)
+GO (side key)  Bluetooth menu
+P              SHRUB preset window (below)
+I              Automation on/off (off at boot; A badge = on); same switch as Fn+M
+Opt            Tilt -> energy on/off (Cardputer-ADV gyro): flat = max, standing up = 0
+Fn+L           SHRUB LFO1 mode: FREE (Hz) or SYNC (BPM switch on in the preset), remembered
 ```
+
+Every engine, the same three keys (scale always takes the next free one; a scale change keeps the pattern and moves its notes into the new scale):
+
+```
+engine    Z          X            C
+Melody    scale      -            -
+Bass      style      scale        -
+ML-185    RAW/SCALE/GATE  scale  PLAIN/PROB/RATCH   (Shift+C length 16/FREE, Up/Down RAW octave)
+Acid      scale      -            -
+Electro   style      scale        -
+Turing    range      scale        -
+Arp       figure     rate 1/16-8  scale
+Stabs     colour     scale        -
+Pad       scene      chord entry  scale
+Drums     genre      complexity   -        (GRIDS: X = MAP/EUCLID, C = chaos, Left/Right X, Shift+Left/Right Y)
+groovebox DRM: Z style, X complexity   BAS: Z pattern, X kick rule, C scale   SYN: Z part, X sound, C scale
+```
+
+E does nothing any more (it was the scale).
 
 Save and load read the physical keys, so they work with Shift/Ctrl held (older versions checked `'1'` while the library reported `'!'`, and never saved). A slot stores the pattern, the bass riff with its bar-4 ending, the drums as their seeds and engines 6–9 as their structure (register, progression, rhythm, scene). Slots from v17 show OLD SLOT.
 
@@ -106,7 +219,7 @@ Each throw picks a one-bar riff from the style's set, ported from JIANT's bass a
 
 ### ML-185 (stochastic stages)
 
-Every step gets a random stage: Play 50%, Rest 20%, Slide 15%, Skip 15%. Play and Slide steps get a note and velocity (Slide adds glide). A Skip step produces nothing and does not retrigger the previous note. Notes come either from the chosen scale across two octaves (SCALE) or chromatically from the root up two octaves (RAW). `F` re-rolls notes and velocities but keeps the stage layout, and `V` re-rolls everything. Root changes transpose the existing pattern instead of regenerating it. The grid shows the stages: green Play, cyan Slide, red Skip.
+After **ML-185 by 3st** (Max for Live, "heavily inspired by RYK's M-185" for the Roland System 100m), its logic rebuilt from the device; nothing of the patch is copied. Eight **stages**; each has a pitch (−36…+35 semitones around the centre, root + 2 octaves: C2 → C4), a velocity (0–126), a **length** of 1–8 sixteenths and a **mode**: `0` no trigger, `I` one trigger on the stage's first pulse, `II` a trigger on every pulse thinned by the stage's **division** (1 every pulse, 2 the 1st 3rd 5th…, 3 the 1st 4th 7th…, 4 the 1st 5th…), `I-` one trigger held as long as the stage lasts. **V** is 3st's Random: every stage's pitch (uniform over six octaves, chromatic) and velocity (uniform 0–126), the layout untouched. **F** throws a new layout (lengths, modes, divisions; on the device that's by hand) and keeps the notes. **Up / Down** move the RAW notes an octave (3st's Coarse Tune, ±2). **Z**: RAW / SCALE (each note to the nearest of the scale) / GATE (only stages whose note is in the scale). **X**: the scale (3st has none). **C**: our additions, off by default: PLAIN, PROB (the II pulses after the first, each by chance, more with energy), RATCH (an I stage's trigger hit 2 times inside the 16th, 3 at high energy), PROB+RAT. **Shift+C**: length 16 (fixed: 16 pulses, then from the top) or FREE (all 8 stages added up, polymetric, starting over every 4 bars). Not taken over: direction (forward/back/ping-pong/random), the Aux CC layer, swing, the 1/32 and 1/8 clocks. The info line lists the stages (`3I 5M2 4H 2-`: length, then I, M + division for II, H for I-, - for 0). A slot keeps the stages.
 
 ### Acid
 
@@ -116,7 +229,9 @@ Ported from JIANT's `gen_acid`, which follows the TB-303's habits. Every step th
 
 The pattern generator is ported from [JIANT](https://github.com/juanjiant-bit/JIANT) (`gen_drums`): every genre is a map of eight lanes (kick, snare, clap, closed hat, open hat, tom, rim, cowbell), each step a level, and a step hits when its level clears the density. On top come per-throw hat, open-hat and percussion lines from pools, hat accent cells, snare ghosts, bar 2 and 4 variations, and a fill on the fourth bar (roll, toms, drop, hat roll, linear, kick run, dub, break). Genres: house, deep, micro, tech house, techno, Detroit, dub techno, hypnotic, hard techno, electro, EBM, italo, breaks, UK garage, drum & bass, IDM.
 
-Changes from JIANT: every random choice is a hash of (seed, step, lane), so the energy control sweeps the same groove denser or sparser, like the density knob on Grids, while kick, snare and clap stay where they are. Output is MIDI for SHRUB: notes on the drum channel with lanes mapped to SHRUB's GM drum notes (kick 1 or 2, snare 1 or 2, clap, hats, toms, rim, cowbell or FM percussion, chosen per throw), velocity above 100 for accents (SHRUB's accent threshold), and rolls as extra hits inside the step. Each throw also computes a kit from JIANT's kit tables (909, 808, click, industrial, dub, breaks), but nothing of it is sent yet: SHRUB sets drum levels only on its DRUMS page, and CC 20–31 are its synth oscillator controls, so sending them on channel 10 could move the synth when IN CH is OMNI. Once the MIDI numbers are confirmed on the unit, fill them into `LEVEL_CC` and `KNOB_ADDR` in `DrumGen.h` (CC or NRPN) and the kit goes out a couple of messages per clock tick.
+**GRIDS** (the 17th genre, after IDM; `Z` or Left/Right gets there, `Z` leaves it). Mutable Instruments' Grids by Emilie Gillet: its 25-pattern drum map and Euclidean table (`GridsTables.h`, GPL-3.0-or-later) and its map logic, taken from the C port in [Hortator](https://github.com/DeadActive/hortator) by DEADACTIVE. A 5 × 5 map of drum patterns (kick, snare, hats; every step of the bar a level 0–255): **X / Y** pick a point and the pattern is mixed from the four nodes around it, so moving a little changes it a little. A step hits when its level clears the channel's fill, which comes from **energy** (the kick fills first, then the hats, then the snare); levels above 192 are accents, an accented off-beat hat plays the open hat, and an odd 32nd on the hats becomes a flam. **Left / Right** = X, **Shift + Left / Right** = Y (8 a press); **X** = MAP or EUCLID (each channel its own length and hit count from Grids' Euclidean table; V throws the lengths, e.g. 16/12/7); **C** = chaos (0, 32, 64, 96, 127: the levels lifted by a random amount each bar, F throws new chaos); **V** = a new point on the map. With the tilt on (Opt), GRIDS takes it for **X / Y** (left/right and towards/away, flat = the middle) instead of energy, rebuilt at most once a beat. In the groovebox GRIDS plays with the techno parts, and the bass reads only Grids' accented or on-beat kicks. The screen shows X and Y; a slot keeps the point, the chaos and the mode.
+
+Changes from JIANT: every random choice is a hash of (seed, step, lane), so the energy control sweeps the same groove denser or sparser, like the density knob on Grids, while kick, snare and clap stay where they are. Output is MIDI for SHRUB: notes on the drum channel with lanes mapped to SHRUB's GM drum notes (kick 1 or 2, snare 1 or 2, clap, hats, toms, rim, cowbell or FM percussion, chosen per throw), velocity above 100 for accents (SHRUB's accent threshold), and rolls as extra hits inside the step. Each throw also builds a kit from JIANT's kit tables (909, 808, click, industrial, dub, breaks): the 12 voice levels go out on CC 20–31 of the drum channel (SHRUB release notes V1.93; since V2.23 the drum channel is isolated from the synth even with IN CH = OMNI), a couple of messages per clock tick so timing is not disturbed. The order follows the guide's voice table; if a level lands on the wrong drum, reorder `LEVEL_CC` in `DrumGen.h`. The four sound knobs of each voice are computed too, but SHRUB does not publish their NRPN numbers; fill them into `KNOB_ADDR` and they are sent as well.
 
 ### Electro
 
@@ -150,20 +265,25 @@ On other synths the chord engines voice down: UNO Synth Pro 3 notes (paraphonic)
 
 ### SHRUB sound per engine
 
-When the target is SHRUB (`Tab` → SHRB), every engine, not only Pad, sets its own sound through SHRUB's factory CC map and moves it while playing. The scene goes out on V, on an engine change, on Tab to SHRUB and after a load, a couple of CCs per pass; the movement uses ticks 1–3 of each step, so it never collides with the step's own CCs or the clock. Cutoff, resonance, ENV2 and drive stay with the energy control as before.
+When the target is SHRUB (`Tab` → SHRB or S303), the engines treat the SHRUB preset in two ways.
 
-| Engine | Scene | Moves while playing |
-|---|---|---|
-| Melody | plucked envelope, light detune, delay and room | wavetable A over the phrase, deeper with energy |
-| Bass | sub up, dry, compressor, a little distortion | sub level and distortion drive follow energy |
-| ML-185 | phaser, some delay | wavetable B against the phrase |
-| Acid | no sub, raw saw, distortion, short delay | distortion drive and delay rise with energy |
-| Electro | short and dry, warped wave, phaser | wavetable A jumps to a new place each bar (new places on every V) |
-| Turing | wide, long tails | wavetable A/B read from the shift register, so each mutation also changes the tone |
-| Arp | short notes into delay and reverb | the FX filter sweeps once a phrase |
-| Stabs, Pad | as before | as before |
+**Melody, Bass, ML-185, Acid keep your preset.** They move only cutoff and resonance (with energy and accents, every step) and set the tail.
 
-On the 303 voice (`Tab` → S303) Acid, Electro and Bass set BASS WAVE (CC 89: saw for Acid and Bass, square for Electro) and the accent amount (CC 119), which then follows energy. SE-02, UNO and TB-3 get none of this. Fn+M (CC mute) sends nothing.
+The cutoff on SHRUB's synth voice follows music, not raw numbers. SHRUB's filter runs from 8 Hz to 22094 Hz exponentially (measured: f = 8 Hz · 2761.75^(CC/127), one CC step ≈ 1.08 semitones). Every single-line and chord engine puts its cutoff on a harmonic of what it plays, the median note of the pattern (or of the chords) times the engine's harmonic: Bass 6, Acid 4, ML-185 8, Melody 10, Electro 6, Turing 8, Arp 8, Stabs 4, Pad by scene (DUB 4, AIR 10, DARK 3, GLASS 12). So a bass, a lead and a pad are equally open for their register. That base is energy 64. Above it energy opens the filter in semitones (Bass +6, Acid +9, ML-185 +7, Melody +7, Electro +7, Turing +7, Arp +6); below it energy closes it all the way down, so at energy 0 the cutoff sits just under the part's fundamental (0.7 × the median note, at least 40 Hz, always at least ~13 semitones under the base): a really closed filter. With the tilt (Opt) that is the whole sweep from standing up to lying flat, accents open it (Acid +12, Electro +7, Bass and ML-185 +4, Melody and Arp +3), and Stabs and Pad sweep a few semitones over the phrase. It never goes under 40 Hz or over 9 kHz. On the groovebox's 303 voice, energy 0 puts BASS CUT 30 under the tone's value. SE-02, UNO and TB-3 keep their own cutoff values; the 303 voice's BASS CUT isn't measured yet and keeps them too. All measured scales are in `SHRUB_NOTES.md`. Nothing else: no wavetables, no FX, no envelope shape. The tail is worked out from the pattern and the BPM so each note rings for a musical length and stops before the next one:
+
+1. the typical distance between two notes in the loop (the median; slides are left out, they join anyway);
+2. the free time after the typical gate;
+3. the engine's share of it: Bass 50 % (tight, out of the kick's way), Acid 35 % (a dry 303), ML-185 60 %, Melody 90 % (notes join);
+4. snapped down to a note value at the current BPM (1/64, 1/32, dotted 1/32, 1/16, dotted 1/16, 1/8, dotted 1/8, 1/4, dotted 1/4, 1/2);
+5. sent as ENV1 RELEASE (CC 72) on the synth voice, or as BASS DCY (CC 118) on the 303 voice, where the decay runs from the note's start and so gets a share of the whole distance (Bass 85 %, Acid 70 %, ML-185 80 %, Melody 90 %).
+
+It is recomputed with every new pattern and every bar, so a BPM change lands on the next bar. SHRUB's ENV knobs run from 0 to 32 s with 1 s at the middle (read on the unit), which is the power law ms = 32000 · (CC/127)^5; the tail is sent through its inverse (`ENV_MS_MAX`, `ENV_POW` in `Sequencer.h`). BASS DCY shows only 0 to 100 % on the unit, so its time isn't known: an exponential knob from 30 ms to 3 s is assumed (`BDCY_MS_MIN/MAX`).
+
+After an engine that sets a scene (Pad, Stabs, Arp, Electro, Turing), the first line engine once undoes what would smear a line: slow attack, sustain, reverb, chorus, delay, phaser, flanger, FX filter, noise, distortion (on the 303 voice: saw wave, middle accent). After that it touches only cutoff, resonance and tail.
+
+**Pad, Stabs, Arp, Electro, Turing set a scene.** These shape the sound on purpose: Pad its four ambient scenes, Stabs a dub echo, Arp delay and reverb with an FX filter sweep, Electro a dry, warped sound with phaser (and a square wave on the 303 voice), Turing wide tails with the wavetable read from its register. Their envelope times and LFO1 rate also follow the BPM instead of fixed values: Electro decay 70 % of the note distance and tail 40 % of the free time, Turing decay one note distance and tail 70 %, Arp decay 3/4 and release 1/2 of an arp step, Stabs decay a dotted 1/16 and release a 1/16, Pad attack / decay / release in beats per scene (DUB 1/2 2 2, AIR 2 1 4, DARK 1 1 2, GLASS 1/4 1 1, capped by how long a chord lasts). LFO1 runs a whole number of bars: Electro 1, Turing 2, Arp 1, Stabs 2, Pad DUB 1, AIR 4, DARK 8, GLASS 1/2. LFO1 RATE was read on the unit as 0 to 100 Hz with 6.26 Hz at the middle (Hz = 100 · x^4); with the LFO's BPM switch on in the preset, SHRUB reads the knob as 42 even steps of note lengths (fast at the top, 1/4 at the middle, 32 bar at the bottom): tell the firmware with **Fn+L** (LFO FREE / LFO SYNC, kept in flash) and it sends the step's centre instead (1/2 = CC 53, bar = 44, 2 bar = 35, read on the unit; 4 bar = 26 and 8 bar = 17 assume the bottom of the list continues the same way, not checked yet). The delay time isn't in SHRUB's CC map: it is tempo-synced on the unit (1/64T to 1/2), set it there.
+
+SE-02, UNO and TB-3 get none of this. Fn+M (CC mute) sends nothing.
 
 ## Slots on stage
 
@@ -173,11 +293,7 @@ A load while playing waits for the next 4-bar line (LOAD n >BAR1 on the info lin
 
 ## Battery
 
-Wi-Fi and Bluetooth are never started, so the radio draws nothing. The firmware runs the CPU at 160 MHz (the timer, UART and USB clocks do not change), never sets up the speaker, amp, microphone or IMU, lets core 1 sleep between screen frames, and dims the backlight after 30 s without a key (any key brings it back, and still does its job).
-
-The screen is drawn into a buffer and only the 5-row bands that changed are sent to the display: a step change sends about 15 of 135 rows, so the SPI transfer drops from about 13 ms to about 1.4 ms per frame.
-
-The header shows the battery (one ADC read every 5 s, smoothed); hold Fn to see the voltage. While charging the voltage reads high, so the icon shows nearly full.
+The header shows the battery as three white sections (one per third of charge); below 20 % the frame turns red. Hold Fn to see the voltage. The reading is M5Stack's own for Cardputer and Cardputer-ADV (M5Unified `Power.getBatteryVoltage()` / `getBatteryLevel()`, as in M5Stack's battery example): the voltage on GPIO10 times two, and the level (mV − 3300) · 100 / 800, so 3.3 V is 0 % and 4.1 V is 100 %. It is read every 2 s and the icon shows the median of the last three readings, so ADC noise doesn't make it flicker. The Cardputer can't tell when it is charging (M5Stack: no charge status on this hardware): on USB with the power switch on the voltage reads high and the icon shows nearly full; with the switch off the battery is disconnected and the last value stays.
 
 ## Recording into another sequencer
 
@@ -201,10 +317,14 @@ Se02_Main.ino    Setup, main loop, timer ISR, MIDI task, save/load slots
 Definitions.h    Types, constants, scales, device profiles, MIDI helpers, RNG, timbre model
 Sequencer.h      Melody, Bass, ML-185 and Acid generators, dispatch, undo, step preparation
 Engines.h        Electro, Turing, Arp, Stabs, Pad and the polyphonic note player
+Groove.h         Groovebox mode: styles, the bass against the kick, the three parts (style tables after JIANT, GPL-3.0)
 Interface.h      Cardputer UI rendering
 DrumGen.h        SHRUB Drums engine (generator ported from JIANT, GPL-3.0)
 UiKit.h          Digitakt-style monochrome UI widgets
 UsbMidi.h        USB-MIDI device (TinyUSB MIDI class of arduino-esp32 2.x)
+GridsTables.h    Mutable Instruments Grids: drum map and Euclidean table (GPL-3.0-or-later, via Hortator)
+BleMidi.h        Bluetooth LE MIDI central (NimBLE-Arduino): scan, connect, packets, routing
+SHRUB_NOTES.md   SHRUB's knob scales and MIDI output, measured on an FM-1
 ```
 
 ## Known limitations
@@ -217,6 +337,10 @@ UsbMidi.h        USB-MIDI device (TinyUSB MIDI class of arduino-esp32 2.x)
 ## Credits
 
 The Turing engine follows the idea of Tom Whitwell's Turing Machine (Music Thing Modular). The drum generator, the harmony (chord qualities, progressions, voicing), the arp figures, the dub stab figure, the pad entry and several electro riffs are ported from JIANT by Juan Ignacio Antonucci (GPL-3.0-only). Roland, IK Multimedia, M-VAVE and Xfer Records product names are trademarks of their owners, and this project is not affiliated with them.
+
+## License
+
+GPL-3.0-only. `DrumGen.h` and `Engines.h` contain code and tables ported from JIANT, which is GPL-3.0-only, so the whole sketch is distributed under the same license. Add the GPL-3.0 text as `LICENSE`.
 
 ## License
 
